@@ -14,6 +14,7 @@ export const DEFAULT_SETTINGS = {
   // Ключ Merriam-Webster Collegiate для английских определений;
   // пустая строка отключает определения. Меняется на вкладке настроек.
   dictKey: "59607201-1ba2-43a4-b190-73df9182cd0a",
+  ytPauseOnHover: true, // YouTube: пауза при наведении на субтитры
 };
 
 export async function loadSettings() {
@@ -55,6 +56,7 @@ export function makeEntry({ word, translation = "", context = "", url = "", titl
     url: String(url || "").slice(0, 2000),
     title: stripInvisibles(title).replace(/\s+/g, " ").trim().slice(0, 300),
     addedAt: now,
+    updatedAt: now, // для слияния при синхронизации
     variants: [], // варианты перевода по частям речи: [{ pos, terms: [] }]
     definitions: [], // толкования Merriam-Webster: [{ pos, defs: [] }]
     phonetic: "", // транскрипция из словаря

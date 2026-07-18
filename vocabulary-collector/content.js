@@ -36,8 +36,28 @@
     window.__vcInjected = false;
   }
 
-  // Хосты, оставшиеся от предыдущего поколения скрипта (другой isolated world).
-  for (const stale of document.querySelectorAll("[data-vc-host]")) stale.remove();
+  // Хосты и стили, оставшиеся от предыдущего поколения скрипта.
+  for (const stale of document.querySelectorAll("[data-vc-host], [data-vc-style]")) stale.remove();
+
+  const IS_YOUTUBE = /(^|\.)youtube\.com$/.test(location.hostname);
+  let ytMaybeResume = () => {};
+
+  // Для YouTube ссылка-источник ведёт на текущий момент видео.
+  function pageUrl() {
+    if (IS_YOUTUBE) {
+      try {
+        const u = new URL(location.href);
+        const video = document.querySelector("video");
+        if (u.pathname === "/watch" && video && video.currentTime > 1) {
+          u.searchParams.set("t", `${Math.floor(video.currentTime)}s`);
+          return u.toString();
+        }
+      } catch {
+        // некорректный URL — используем как есть
+      }
+    }
+    return location.href;
+  }
 
   function ensureUi() {
     if (host && host.isConnected) return;
@@ -208,7 +228,7 @@
     return {
       word,
       context: extractContext(sel, word),
-      url: location.href,
+      url: pageUrl(),
       title: document.title,
     };
   }
@@ -274,7 +294,7 @@
       payload: {
         word: data.word,
         context: data.context,
-        url: location.href,
+        url: data.url || pageUrl(),
         title: document.title,
       },
     });
@@ -288,6 +308,7 @@
     } catch {
       // ignore
     }
+    ytMaybeResume();
   }
 
   function notify(status, word) {
@@ -303,6 +324,75 @@
   }
 
   const opts = { signal: listeners.signal };
+
+  // ---- YouTube: слова из субтитров ----
+  // Субтитры делаем выделяемыми, а при наведении ставим видео на паузу
+  // (настройка), чтобы успеть выделить слово до смены реплики.
+  if (IS_YOUTUBE) {
+    let pauseOnHover = true;
+    let pausedByUs = false;
+    try {
+      chrome.storage.local.get("vc_settings").then((d) => {
+        if (d?.vc_settings?.ytPauseOnHover !== undefined) pauseOnHover = Boolean(d.vc_settings.ytPauseOnHover);
+      });
+      chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === "local" && changes.vc_settings?.newValue) {
+          pauseOnHover = Boolean(changes.vc_settings.newValue.ytPauseOnHover);
+        }
+      });
+    } catch {
+      // расширение перезагружено — оставляем значение по умолчанию
+    }
+
+    const style = document.createElement("style");
+    style.setAttribute("data-vc-style", "");
+    style.textContent = `
+      .ytp-caption-segment, .caption-visual-line {
+        user-select: text !important;
+        -webkit-user-select: text !important;
+        cursor: text;
+      }
+    `;
+    (document.head || document.documentElement).appendChild(style);
+
+    const CAPTION_AREA = ".ytp-caption-window-container, .caption-window";
+    const findVideo = () => document.querySelector("video.html5-main-video, video");
+    const inCaptions = (node) => node instanceof Element && node.closest(CAPTION_AREA);
+
+    document.addEventListener(
+      "mouseover",
+      (e) => {
+        if (!pauseOnHover || !inCaptions(e.target)) return;
+        const video = findVideo();
+        if (video && !video.paused) {
+          video.pause();
+          pausedByUs = true;
+        }
+      },
+      opts
+    );
+
+    document.addEventListener(
+      "mouseout",
+      (e) => {
+        if (!pausedByUs) return;
+        if (!inCaptions(e.target) || inCaptions(e.relatedTarget)) return;
+        // Пока идёт выделение слова — не запускаем видео.
+        const sel = window.getSelection();
+        if (sel && selectedText(sel)) return;
+        findVideo()?.play();
+        pausedByUs = false;
+      },
+      opts
+    );
+
+    // После сохранения слова возобновляем видео, если паузу ставили мы.
+    ytMaybeResume = () => {
+      if (!pausedByUs) return;
+      findVideo()?.play();
+      pausedByUs = false;
+    };
+  }
 
   document.addEventListener(
     "mouseup",
@@ -364,7 +454,9 @@
       return false;
     }
     if (message?.type === "vc-notify") {
-      notify(message.payload?.status, message.payload?.word || "");
+      const status = message.payload?.status;
+      notify(status, message.payload?.word || "");
+      if (status === "added" || status === "duplicate") ytMaybeResume();
       sendResponse({ ok: true });
       return false;
     }

@@ -11,6 +11,7 @@ const els = {
   reviewEmpty: $("review-empty"),
   reviewNone: $("review-none"),
   reviewNextDue: $("review-next-due"),
+  reviewStreak: $("review-streak"),
   card: $("review-card"),
   cardState: $("card-state"),
   cardLeft: $("card-left"),
@@ -28,6 +29,18 @@ const els = {
   setLang: $("set-lang"),
   setAuto: $("set-auto"),
   setDictKey: $("set-dict-key"),
+  setYtPause: $("set-yt-pause"),
+  syncLoggedOut: $("sync-logged-out"),
+  syncLoggedIn: $("sync-logged-in"),
+  syncEmail: $("sync-email"),
+  syncPassword: $("sync-password"),
+  syncAccount: $("sync-account"),
+  syncLast: $("sync-last"),
+  btnSignIn: $("btn-sign-in"),
+  btnSignUp: $("btn-sign-up"),
+  btnSignOut: $("btn-sign-out"),
+  btnSyncNow: $("btn-sync-now"),
+  statsBlock: $("stats-block"),
   gradeButtons: $("grade-buttons"),
   search: $("search"),
   wordList: $("word-list"),
@@ -104,6 +117,7 @@ function renderReview() {
     const nextDue = Math.min(...words.map((w) => w.srs.due));
     els.reviewNextDue.textContent =
       nextDue === Infinity ? "" : `Следующая карточка через ${formatInterval(Math.max(0, nextDue - now))}`;
+    renderStreak();
     current = null;
     // Шаги обучения — минутные: перерисуемся, когда карточка снова дозреет,
     // чтобы открытый popup не показывал устаревшее «на сегодня всё».
@@ -162,6 +176,58 @@ function renderContextHighlighted(context, word) {
 
 function safeHttpUrl(url) {
   return typeof url === "string" && /^https?:\/\//i.test(url) ? url : "";
+}
+
+// ---- Серия дней и статистика ----
+
+function dayKey(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+async function loadStats() {
+  const data = await chrome.storage.local.get("vc_stats");
+  return data.vc_stats || { days: {}, totalReviews: 0 };
+}
+
+function computeStreak(days) {
+  const cursor = new Date();
+  let streak = 0;
+  // Серия не рвётся, если сегодня ещё не повторяли — считаем со вчера.
+  if (!days[dayKey(cursor)]) cursor.setDate(cursor.getDate() - 1);
+  while (days[dayKey(cursor)]) {
+    streak += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return streak;
+}
+
+async function renderStreak() {
+  const stats = await loadStats();
+  const streak = computeStreak(stats.days || {});
+  const today = (stats.days || {})[dayKey(new Date())] || 0;
+  const parts = [];
+  if (streak > 0) parts.push(`🔥 Серия: ${streak} дн.`);
+  if (today > 0) parts.push(`сегодня: ${today} повторений`);
+  els.reviewStreak.textContent = parts.join(" · ");
+}
+
+async function renderStatsBlock() {
+  const stats = await loadStats();
+  const learned = words.filter((w) => w.srs?.state === "review" && (w.srs.interval || 0) >= 21).length;
+  const streak = computeStreak(stats.days || {});
+  els.statsBlock.textContent = "";
+  const lines = [
+    `Всего слов: ${words.length}`,
+    `Выучено (интервал от 3 недель): ${learned}`,
+    `Повторений за всё время: ${stats.totalReviews || 0}`,
+    `Серия дней: ${streak}`,
+  ];
+  for (const line of lines) {
+    const div = document.createElement("div");
+    div.textContent = line;
+    els.statsBlock.append(div);
+  }
 }
 
 function renderPhonetic(entry) {
@@ -296,6 +362,7 @@ async function grade(rating) {
   }
   renderReview();
   renderList();
+  renderStatsBlock();
 }
 
 // ---- Словарь ----
@@ -600,6 +667,7 @@ async function initSettings() {
   els.setLang.value = settings.targetLang;
   els.setAuto.checked = Boolean(settings.autoTranslate);
   els.setDictKey.value = settings.dictKey || "";
+  els.setYtPause.checked = settings.ytPauseOnHover !== false;
 
   const save = async () => {
     const saved = await send("vc-set-settings", {
@@ -607,6 +675,7 @@ async function initSettings() {
         targetLang: els.setLang.value,
         autoTranslate: els.setAuto.checked,
         dictKey: els.setDictKey.value.trim(),
+        ytPauseOnHover: els.setYtPause.checked,
       },
     });
     if (!saved.ok) showError("Не удалось сохранить настройки");
@@ -614,12 +683,99 @@ async function initSettings() {
   els.setLang.addEventListener("change", save);
   els.setAuto.addEventListener("change", save);
   els.setDictKey.addEventListener("change", save);
+  els.setYtPause.addEventListener("change", save);
 }
+
+// ---- Синхронизация ----
+
+function formatAgo(ts) {
+  if (!ts) return "ещё не синхронизировалось";
+  const mins = Math.round((Date.now() - ts) / 60000);
+  if (mins < 1) return "только что";
+  if (mins < 60) return `${mins} мин назад`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours} ч назад`;
+  return `${Math.round(hours / 24)} дн назад`;
+}
+
+async function renderSyncStatus() {
+  const status = await send("vc-auth-status");
+  if (!status.ok) return;
+  els.syncLoggedOut.classList.toggle("hidden", status.signedIn);
+  els.syncLoggedIn.classList.toggle("hidden", !status.signedIn);
+  if (status.signedIn) {
+    els.syncAccount.textContent = `Аккаунт: ${status.email}`;
+    els.syncLast.textContent = status.lastError
+      ? `Ошибка: ${status.lastError}`
+      : `Синхронизация: ${formatAgo(status.lastSyncAt)}`;
+  }
+}
+
+async function withBusy(button, fn) {
+  button.disabled = true;
+  try {
+    await fn();
+  } finally {
+    button.disabled = false;
+  }
+}
+
+els.btnSignIn.addEventListener("click", () =>
+  withBusy(els.btnSignIn, async () => {
+    const response = await send("vc-sign-in", {
+      email: els.syncEmail.value,
+      password: els.syncPassword.value,
+    });
+    if (!response.ok) {
+      showError(response.error || "Не удалось войти");
+      return;
+    }
+    els.syncPassword.value = "";
+    await renderSyncStatus();
+  })
+);
+
+els.btnSignUp.addEventListener("click", () =>
+  withBusy(els.btnSignUp, async () => {
+    const response = await send("vc-sign-up", {
+      email: els.syncEmail.value,
+      password: els.syncPassword.value,
+    });
+    if (!response.ok) {
+      showError(response.error || "Не удалось зарегистрироваться");
+      return;
+    }
+    if (response.status === "confirm-email") {
+      showError("Подтвердите почту по ссылке из письма, затем нажмите «Войти»");
+      return;
+    }
+    els.syncPassword.value = "";
+    await renderSyncStatus();
+  })
+);
+
+els.btnSignOut.addEventListener("click", async () => {
+  await send("vc-sign-out");
+  await renderSyncStatus();
+});
+
+els.btnSyncNow.addEventListener("click", () =>
+  withBusy(els.btnSyncNow, async () => {
+    const response = await send("vc-sync-now");
+    if (!response.ok) showError(`Синхронизация не удалась: ${response.error || ""}`);
+    await renderSyncStatus();
+    await reload();
+    renderList();
+    if (!answerShown) renderReview();
+  })
+);
 
 (async function init() {
   send("vc-refresh-badge"); // бейдж мог устареть с закрытым popup
   await reload();
   renderReview();
   renderList();
+  renderStatsBlock();
   initSettings();
+  renderSyncStatus();
 })();

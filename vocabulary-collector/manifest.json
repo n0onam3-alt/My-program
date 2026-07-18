@@ -5,7 +5,11 @@
   "description": "Выделите слово на странице — оно сохранится в словарь. Повторяйте слова по интервальной системе, как в Anki.",
   "minimum_chrome_version": "102",
   "permissions": ["storage", "contextMenus", "alarms", "scripting"],
-  "host_permissions": ["https://translate.googleapis.com/*", "https://dictionaryapi.com/*"],
+  "host_permissions": [
+    "https://translate.googleapis.com/*",
+    "https://dictionaryapi.com/*",
+    "https://qadbervhggpkrxxmiewt.supabase.co/*"
+  ],
   "background": {
     "service_worker": "background.js",
     "type": "module"

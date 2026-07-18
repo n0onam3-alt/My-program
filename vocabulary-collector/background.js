@@ -15,9 +15,26 @@ import {
   normalizeWord,
 } from "./storage.js";
 
+import {
+  SYNC_META_KEY,
+  TOMBSTONES_KEY,
+  getAuth,
+  getFreshAuth,
+  signIn,
+  signUp,
+  signOut,
+  mergeWords,
+  entryToRow,
+  pullRows,
+  pushRows,
+  pushDeletions,
+} from "./sync.js";
+
 const MENU_ID = "vc-save-selection";
 const BADGE_ALARM = "vc-badge-refresh";
 const NEXT_DUE_ALARM = "vc-next-due";
+const SYNC_ALARM = "vc-sync-soon";
+const STATS_KEY = "vc_stats";
 
 // Все мутации словаря сериализуются, чтобы read-modify-write не терял данные
 // при одновременных сообщениях (например, бейдж + добавление слова).
@@ -68,6 +85,7 @@ async function addWord(payload, sender) {
   if (result.ok && result.status === "added") {
     // Перевод и определение — в фоне, не задерживая ответ странице.
     enrichEntry(result.entry.id, { notifyTabId: sender?.tab?.id });
+    scheduleSync();
   }
   return result;
 }
@@ -180,9 +198,11 @@ async function enrichEntry(id, { notifyTabId, force = false } = {}) {
         entry.definitions = sanitizeDefinitions(d.definitions);
         if (d.phonetic) entry.phonetic = d.phonetic.slice(0, 80);
       }
+      entry.updatedAt = Date.now();
       await saveWords(all);
       return entry;
     });
+    if (updated) scheduleSync();
     if (updated && updated.translation && notifyTabId !== undefined) {
       notifyTab(notifyTabId, "translated", `«${updated.word}» — ${updated.translation}`);
     }
@@ -192,21 +212,38 @@ async function enrichEntry(id, { notifyTabId, force = false } = {}) {
   }
 }
 
+function localDayKey(d = new Date()) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 async function gradeWord({ id, rating }) {
-  return serialized(async () => {
+  const result = await serialized(async () => {
     if (!RATINGS.includes(rating)) return { ok: false, error: "invalid-rating" };
     const words = await loadWords();
     const entry = words.find((w) => w.id === id);
     if (!entry) return { ok: false, error: "not-found" };
     entry.srs = gradeSrs(entry.srs || newSrs(), rating);
+    entry.updatedAt = Date.now();
+    // Статистика для серии дней: сколько повторений в какой день.
+    const statsData = await chrome.storage.local.get(STATS_KEY);
+    const stats = statsData[STATS_KEY] || { days: {}, totalReviews: 0 };
+    const day = localDayKey();
+    stats.days[day] = (stats.days[day] || 0) + 1;
+    stats.totalReviews = (stats.totalReviews || 0) + 1;
+    const dayKeys = Object.keys(stats.days).sort();
+    while (dayKeys.length > 400) delete stats.days[dayKeys.shift()];
+    await chrome.storage.local.set({ [STATS_KEY]: stats });
     await saveWords(words);
     await updateBadge();
     return { ok: true, entry };
   });
+  if (result.ok) scheduleSync();
+  return result;
 }
 
 async function updateWord({ id, patch }) {
-  return serialized(async () => {
+  const result = await serialized(async () => {
     const words = await loadWords();
     const entry = words.find((w) => w.id === id);
     if (!entry) return { ok: false, error: "not-found" };
@@ -219,20 +256,30 @@ async function updateWord({ id, patch }) {
     if (typeof patch?.context === "string") {
       entry.context = patch.context.replace(/\s+/g, " ").trim().slice(0, 500);
     }
+    entry.updatedAt = Date.now();
     await saveWords(words);
     return { ok: true, entry };
   });
+  if (result.ok) scheduleSync();
+  return result;
 }
 
 async function deleteWord({ id }) {
-  return serialized(async () => {
+  const result = await serialized(async () => {
     const words = await loadWords();
     const next = words.filter((w) => w.id !== id);
     if (next.length === words.length) return { ok: false, error: "not-found" };
+    // Tombstone, чтобы синхронизация удалила запись и на других устройствах.
+    const data = await chrome.storage.local.get(TOMBSTONES_KEY);
+    const tombstones = Array.isArray(data[TOMBSTONES_KEY]) ? data[TOMBSTONES_KEY] : [];
+    tombstones.push({ id, deletedAt: Date.now() });
+    await chrome.storage.local.set({ [TOMBSTONES_KEY]: tombstones.slice(-500) });
     await saveWords(next);
     await updateBadge();
     return { ok: true };
   });
+  if (result.ok) scheduleSync();
+  return result;
 }
 
 async function importWords({ words: incoming }) {
@@ -279,14 +326,61 @@ async function importWords({ words: incoming }) {
           due: srs.due,
         };
       }
+      entry.updatedAt = Date.now();
       words.push(entry);
       keys.add(wordKey(word));
       added += 1;
     }
     await saveWords(words);
     await updateBadge();
+    scheduleSync();
     return { ok: true, added, skipped };
   });
+}
+
+// ---- Синхронизация с Supabase ----
+
+// Дебаунс: каждое изменение переносит будильник ещё на ~40 секунд вперёд,
+// чтобы серия оценок улетала одним запросом.
+function scheduleSync() {
+  getAuth().then((auth) => {
+    if (auth) chrome.alarms.create(SYNC_ALARM, { delayInMinutes: 0.7 });
+  });
+}
+
+async function setSyncMeta(meta) {
+  await chrome.storage.local.set({ [SYNC_META_KEY]: meta });
+}
+
+async function performSync() {
+  const auth = await getFreshAuth();
+  if (!auth) return { ok: false, error: "not-signed-in" };
+  try {
+    const remoteRows = await pullRows(auth.access_token);
+    // Слияние и запись локального состояния — под общим мьютексом,
+    // чтобы не потерять параллельные правки.
+    const plan = await serialized(async () => {
+      const words = await loadWords();
+      const data = await chrome.storage.local.get(TOMBSTONES_KEY);
+      const tombstones = Array.isArray(data[TOMBSTONES_KEY]) ? data[TOMBSTONES_KEY] : [];
+      const { merged, pushIds, pushDeletes } = mergeWords(words, remoteRows, tombstones);
+      await saveWords(merged);
+      await chrome.storage.local.set({ [TOMBSTONES_KEY]: [] });
+      const rows = merged.filter((w) => pushIds.has(w.id)).map(entryToRow);
+      return { rows, pushDeletes };
+    });
+    await pushRows(auth.access_token, plan.rows);
+    await pushDeletions(auth.access_token, plan.pushDeletes);
+    await updateBadge();
+    const meta = { lastSyncAt: Date.now(), lastError: "" };
+    await setSyncMeta(meta);
+    return { ok: true, ...meta };
+  } catch (e) {
+    const error = String(e && e.message ? e.message : e);
+    const prev = (await chrome.storage.local.get(SYNC_META_KEY))[SYNC_META_KEY] || {};
+    await setSyncMeta({ ...prev, lastError: error });
+    return { ok: false, error };
+  }
 }
 
 async function getAll() {
@@ -323,6 +417,32 @@ const handlers = {
     await updateBadge();
     return { ok: true };
   },
+  "vc-auth-status": async () => {
+    const auth = await getAuth();
+    const meta = (await chrome.storage.local.get(SYNC_META_KEY))[SYNC_META_KEY] || {};
+    return {
+      ok: true,
+      signedIn: Boolean(auth),
+      email: auth?.email || "",
+      lastSyncAt: meta.lastSyncAt || 0,
+      lastError: meta.lastError || "",
+    };
+  },
+  "vc-sign-in": async ({ email, password }) => {
+    const result = await signIn(String(email || "").trim(), String(password || ""));
+    performSync();
+    return { ok: true, ...result };
+  },
+  "vc-sign-up": async ({ email, password }) => {
+    const result = await signUp(String(email || "").trim(), String(password || ""));
+    if (result.status === "signed-in") performSync();
+    return { ok: true, ...result };
+  },
+  "vc-sign-out": async () => {
+    await signOut();
+    return { ok: true };
+  },
+  "vc-sync-now": async () => performSync(),
 };
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -422,10 +542,14 @@ chrome.runtime.onInstalled.addListener(() => {
 chrome.runtime.onStartup.addListener(() => {
   chrome.alarms.create(BADGE_ALARM, { periodInMinutes: 30 });
   updateBadge();
+  getAuth().then((auth) => auth && performSync());
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === BADGE_ALARM || alarm.name === NEXT_DUE_ALARM) updateBadge();
+  if (alarm.name === SYNC_ALARM) performSync();
+  // Раз в полчаса подтягиваем и чужие изменения.
+  if (alarm.name === BADGE_ALARM) getAuth().then((auth) => auth && performSync());
 });
 
 // Бейдж обновляется и при любом изменении словаря (например, из popup).

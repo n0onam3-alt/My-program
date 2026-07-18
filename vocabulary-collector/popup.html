@@ -26,6 +26,7 @@
         <div class="empty-emoji">🎉</div>
         <div class="empty-title">На сегодня всё!</div>
         <div class="empty-sub" id="review-next-due"></div>
+        <div class="streak" id="review-streak"></div>
       </div>
       <div id="review-none" class="empty hidden">
         <div class="empty-emoji">✨</div>
@@ -96,6 +97,36 @@
         <span>Ключ Merriam-Webster</span>
         <input type="text" id="set-dict-key" class="text-setting" placeholder="ключ API" autocomplete="off" />
       </label>
+      <label class="setting-row">
+        <span>YouTube: пауза при наведении на субтитры</span>
+        <input type="checkbox" id="set-yt-pause" />
+      </label>
+
+      <div class="setting-head">☁️ Синхронизация</div>
+      <div id="sync-logged-out">
+        <input id="sync-email" class="sync-input" type="email" placeholder="email" autocomplete="off" />
+        <input id="sync-password" class="sync-input" type="password" placeholder="пароль (мин. 6 символов)" />
+        <div class="sync-buttons">
+          <button id="btn-sign-in" class="btn primary">Войти</button>
+          <button id="btn-sign-up" class="btn">Регистрация</button>
+        </div>
+      </div>
+      <div id="sync-logged-in" class="hidden">
+        <div class="sync-status" id="sync-account"></div>
+        <div class="sync-status muted" id="sync-last"></div>
+        <div class="sync-buttons">
+          <button id="btn-sync-now" class="btn primary">Синхронизировать</button>
+          <button id="btn-sign-out" class="btn">Выйти</button>
+        </div>
+      </div>
+      <p class="settings-note">
+        Словарь хранится в облаке (Supabase) и объединяется между всеми
+        компьютерами, где вы вошли в этот аккаунт: слова, переводы и прогресс
+        повторений.
+      </p>
+
+      <div class="setting-head">📊 Статистика</div>
+      <div class="stats-block" id="stats-block"></div>
       <p class="settings-note">
         Перевод и варианты запрашиваются у Google Translate (более 100 языков,
         язык слова определяется автоматически). Определения на английском —
