@@ -4,6 +4,10 @@ import { buildQueue, countDue, previewIntervals, formatInterval, isDue } from ".
 
 const $ = (id) => document.getElementById(id);
 
+// Полноэкранный режим: тот же popup.html, открытый как вкладка (?page=1).
+const PAGE_MODE = new URLSearchParams(location.search).has("page");
+if (PAGE_MODE) document.body.classList.add("page-mode");
+
 const els = {
   stats: $("stats"),
   tabs: document.querySelectorAll(".tab"),
@@ -30,6 +34,8 @@ const els = {
   setAuto: $("set-auto"),
   setDictKey: $("set-dict-key"),
   setYtPause: $("set-yt-pause"),
+  setMiniCard: $("set-mini-card"),
+  btnExpand: $("btn-expand"),
   syncLoggedOut: $("sync-logged-out"),
   syncLoggedIn: $("sync-logged-in"),
   syncEmail: $("sync-email"),
@@ -668,6 +674,7 @@ async function initSettings() {
   els.setAuto.checked = Boolean(settings.autoTranslate);
   els.setDictKey.value = settings.dictKey || "";
   els.setYtPause.checked = settings.ytPauseOnHover !== false;
+  els.setMiniCard.checked = settings.miniCard !== false;
 
   const save = async () => {
     const saved = await send("vc-set-settings", {
@@ -676,6 +683,7 @@ async function initSettings() {
         autoTranslate: els.setAuto.checked,
         dictKey: els.setDictKey.value.trim(),
         ytPauseOnHover: els.setYtPause.checked,
+        miniCard: els.setMiniCard.checked,
       },
     });
     if (!saved.ok) showError("Не удалось сохранить настройки");
@@ -684,7 +692,13 @@ async function initSettings() {
   els.setAuto.addEventListener("change", save);
   els.setDictKey.addEventListener("change", save);
   els.setYtPause.addEventListener("change", save);
+  els.setMiniCard.addEventListener("change", save);
 }
+
+els.btnExpand.addEventListener("click", () => {
+  chrome.tabs.create({ url: chrome.runtime.getURL("popup.html?page=1") });
+  window.close();
+});
 
 // ---- Синхронизация ----
 

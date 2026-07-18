@@ -203,8 +203,8 @@ async function enrichEntry(id, { notifyTabId, force = false } = {}) {
       return entry;
     });
     if (updated) scheduleSync();
-    if (updated && updated.translation && notifyTabId !== undefined) {
-      notifyTab(notifyTabId, "translated", `«${updated.word}» — ${updated.translation}`);
+    if (updated && notifyTabId !== undefined) {
+      notifyTab(notifyTabId, "enriched", { entry: updated }, true);
     }
     return updated;
   } catch {
@@ -406,9 +406,11 @@ const handlers = {
         typeof settings?.targetLang === "string" && /^[a-zA-Z-]{2,7}$/.test(settings.targetLang)
           ? settings.targetLang
           : DEFAULT_SETTINGS.targetLang,
-      autoTranslate: Boolean(settings?.autoTranslate),
+      autoTranslate: Boolean(settings?.autoTranslate ?? DEFAULT_SETTINGS.autoTranslate),
       dictKey:
         typeof settings?.dictKey === "string" ? settings.dictKey.trim().slice(0, 100) : DEFAULT_SETTINGS.dictKey,
+      ytPauseOnHover: Boolean(settings?.ytPauseOnHover ?? DEFAULT_SETTINGS.ytPauseOnHover),
+      miniCard: Boolean(settings?.miniCard ?? DEFAULT_SETTINGS.miniCard),
     };
     await saveSettings(clean);
     return { ok: true, settings: clean };
@@ -465,10 +467,14 @@ async function requestSelectionFromTab(tabId) {
   }
 }
 
-// Тост показываем только в главном фрейме, иначе он продублируется в каждом iframe.
-async function notifyTab(tabId, status, word) {
+// Тосты и карточки показываем только в главном фрейме, чтобы не дублировать
+// их в каждом iframe; allFrames — для обновления открытой мини-карточки,
+// которая может жить внутри фрейма (обработчик сам фильтрует по id записи).
+async function notifyTab(tabId, status, extra = {}, allFrames = false) {
+  const message = { type: "vc-notify", payload: { status, ...extra } };
   try {
-    await chrome.tabs.sendMessage(tabId, { type: "vc-notify", payload: { status, word } }, { frameId: 0 });
+    if (allFrames) await chrome.tabs.sendMessage(tabId, message);
+    else await chrome.tabs.sendMessage(tabId, message, { frameId: 0 });
   } catch {
     // страница без content-скрипта (chrome://, магазин и т.п.) — молча пропускаем
   }
@@ -480,7 +486,7 @@ async function saveFromTab(tab, fallbackText, fallbackUrl) {
   const word = normalizeWord(fromPage?.word || fallbackText || "");
   if (!isValidWord(word)) {
     // Горячая клавиша без выделения не должна молчать.
-    await notifyTab(tab.id, "empty", "");
+    await notifyTab(tab.id, "empty");
     return;
   }
   // tab.url/tab.title доступны только с permission "tabs", поэтому источник
@@ -495,7 +501,7 @@ async function saveFromTab(tab, fallbackText, fallbackUrl) {
     { tab: { id: tab.id } }
   );
   if (result.ok) {
-    await notifyTab(tab.id, result.status, result.entry?.word || word);
+    await notifyTab(tab.id, result.status, { word: result.entry?.word || word, entry: result.entry });
   }
 }
 

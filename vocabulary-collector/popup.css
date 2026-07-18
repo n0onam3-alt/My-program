@@ -27,6 +27,8 @@
 
 * { box-sizing: border-box; }
 
+html { background: var(--bg); }
+
 body {
   width: 380px;
   margin: 0;
@@ -34,6 +36,23 @@ body {
   color: var(--text);
   background: var(--bg);
 }
+
+/* Полноэкранный режим: тот же интерфейс, открытый как вкладка */
+body.page-mode {
+  width: auto;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 24px 16px 40px;
+}
+
+body.page-mode .card-word { font-size: 40px; }
+body.page-mode .phonetic { font-size: 15px; }
+body.page-mode .word-list { max-height: none; }
+body.page-mode main { min-height: 60vh; }
+body.page-mode .btn.grade { padding: 12px 6px; font-size: 15px; }
+body.page-mode .btn.grade small { font-size: 12px; }
+body.page-mode .card-context, body.page-mode .definitions { font-size: 14px; }
+body.page-mode #btn-expand { display: none; }
 
 .hidden { display: none !important; }
 .muted { color: var(--muted); }

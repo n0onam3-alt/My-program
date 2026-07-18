@@ -42,6 +42,22 @@
   const IS_YOUTUBE = /(^|\.)youtube\.com$/.test(location.hostname);
   let ytMaybeResume = () => {};
 
+  // Кэш настроек: живое чтение из chrome.storage с подпиской на изменения.
+  const prefs = { ytPauseOnHover: true, miniCard: true };
+  function applyPrefs(s) {
+    if (!s) return;
+    if (s.ytPauseOnHover !== undefined) prefs.ytPauseOnHover = Boolean(s.ytPauseOnHover);
+    if (s.miniCard !== undefined) prefs.miniCard = Boolean(s.miniCard);
+  }
+  try {
+    chrome.storage.local.get("vc_settings").then((d) => applyPrefs(d?.vc_settings));
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes.vc_settings?.newValue) applyPrefs(changes.vc_settings.newValue);
+    });
+  } catch {
+    // расширение перезагружено — остаются значения по умолчанию
+  }
+
   // Для YouTube ссылка-источник ведёт на текущий момент видео.
   function pageUrl() {
     if (IS_YOUTUBE) {
@@ -122,6 +138,34 @@
         opacity: 1;
         transform: translateX(-50%) translateY(0);
       }
+      .vc-card {
+        position: fixed;
+        display: none;
+        width: 300px;
+        max-width: calc(100vw - 24px);
+        padding: 12px 14px;
+        background: #1f2a3a;
+        color: #e8eef6;
+        border-radius: 12px;
+        box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+        font: 400 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+        text-align: left;
+      }
+      .vc-card-head { display: flex; align-items: baseline; gap: 8px; }
+      .vc-card-word { font-weight: 700; font-size: 16px; overflow-wrap: anywhere; }
+      .vc-card-phon { color: #9fb2cc; font-size: 12px; white-space: nowrap; }
+      .vc-card-close {
+        margin-left: auto;
+        background: none; border: none;
+        color: #9fb2cc; font: 700 13px/1 system-ui, sans-serif;
+        cursor: pointer; padding: 2px 4px;
+      }
+      .vc-card-close:hover { color: #fff; }
+      .vc-card-status { color: #9fb2cc; font-size: 11px; margin-top: 2px; }
+      .vc-card-tr { color: #8ab4f8; font-weight: 600; font-size: 14px; margin-top: 6px; overflow-wrap: anywhere; }
+      .vc-card-variants { margin-top: 4px; color: #c9d4e3; font-size: 12px; }
+      .vc-card-def { margin-top: 6px; color: #9fb2cc; font-size: 12px; }
+      .vc-card-def i { color: #8ab4f8; font-style: italic; }
     `;
     shadow.appendChild(style);
 
@@ -150,7 +194,112 @@
     toastEl.className = "vc-toast";
     shadow.appendChild(toastEl);
 
+    card = document.createElement("div");
+    card.className = "vc-card";
+    shadow.appendChild(card);
+
     (document.documentElement || document.body).appendChild(host);
+  }
+
+  // ---- Мини-карточка с переводом после сохранения ----
+
+  let card = null;
+  let cardEntryId = "";
+  let cardTimer = 0;
+  let cardAnchor = null; // rect выделения, возле которого показана карточка
+
+  function hideCard() {
+    if (card) card.style.display = "none";
+    cardEntryId = "";
+    clearTimeout(cardTimer);
+  }
+
+  function el(tag, cls, text) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function fillCard(entry, statusText) {
+    card.textContent = "";
+    const head = el("div", "vc-card-head");
+    head.append(el("span", "vc-card-word", entry.word));
+    if (entry.phonetic) head.append(el("span", "vc-card-phon", `\\ ${entry.phonetic} \\`));
+    const close = el("button", "vc-card-close", "✕");
+    close.type = "button";
+    close.addEventListener("click", hideCard);
+    head.append(close);
+    card.append(head);
+
+    if (statusText) card.append(el("div", "vc-card-status", statusText));
+
+    if (entry.translation) card.append(el("div", "vc-card-tr", entry.translation));
+
+    const variants = (Array.isArray(entry.variants) ? entry.variants : []).slice(0, 2);
+    for (const group of variants) {
+      const terms = (group.terms || []).slice(0, 4).join(", ");
+      if (!terms) continue;
+      card.append(el("div", "vc-card-variants", group.pos ? `${group.pos}: ${terms}` : terms));
+    }
+
+    const def = (Array.isArray(entry.definitions) ? entry.definitions : [])[0];
+    if (def && def.defs && def.defs[0]) {
+      const line = el("div", "vc-card-def");
+      if (def.pos) line.append(el("i", "", def.pos + " "));
+      const text = def.defs[0];
+      line.append(text.length > 180 ? text.slice(0, 180) + "…" : text);
+      card.append(line);
+    }
+  }
+
+  function positionCard(rect) {
+    card.style.display = "block";
+    card.style.visibility = "hidden";
+    card.style.left = "0px";
+    card.style.top = "0px";
+    const cw = card.offsetWidth;
+    const ch = card.offsetHeight;
+    let left;
+    let top;
+    if (rect) {
+      left = rect.left + rect.width / 2 - cw / 2;
+      top = rect.bottom + 10;
+      if (top + ch > window.innerHeight - 8) top = Math.max(8, rect.top - ch - 10);
+    } else {
+      left = window.innerWidth / 2 - cw / 2;
+      top = window.innerHeight - ch - 28;
+    }
+    card.style.left = `${Math.max(8, Math.min(left, window.innerWidth - cw - 8))}px`;
+    card.style.top = `${Math.max(8, Math.min(top, window.innerHeight - ch - 8))}px`;
+    card.style.visibility = "visible";
+  }
+
+  // Карточка появляется сразу после сохранения: пока перевод в пути —
+  // статус «перевожу…», затем обновляется сообщением enriched.
+  function showResultCard(entry, status, rect) {
+    ensureUi();
+    cardEntryId = entry.id || "";
+    cardAnchor = rect || null;
+    const waiting = !entry.translation && status === "added";
+    fillCard(entry, status === "duplicate" ? "уже в словаре" : waiting ? "сохранено · перевожу…" : "✓ сохранено");
+    positionCard(cardAnchor);
+    clearTimeout(cardTimer);
+    if (waiting) {
+      cardTimer = setTimeout(() => {
+        if (cardEntryId === entry.id) {
+          fillCard(entry, "сохранено · перевод недоступен");
+          positionCard(cardAnchor);
+        }
+      }, 8000);
+    }
+  }
+
+  function updateResultCard(entry) {
+    if (!card || card.style.display === "none" || entry.id !== cardEntryId) return;
+    clearTimeout(cardTimer);
+    fillCard(entry, "✓ в словаре");
+    positionCard(cardAnchor);
   }
 
   function hideBubble() {
@@ -251,6 +400,8 @@
     bubble.style.visibility = "visible";
   }
 
+  let lastSelectionRect = null; // где было выделение — сюда встанет карточка
+
   function maybeShowBubble() {
     const sel = window.getSelection();
     const captured = captureSelection();
@@ -264,6 +415,7 @@
       return;
     }
     pending = captured;
+    lastSelectionRect = { left: rect.left, top: rect.top, width: rect.width, bottom: rect.bottom };
     positionBubble(rect);
   }
 
@@ -302,7 +454,11 @@
       showToast("Не удалось сохранить слово");
       return;
     }
-    notify(response.status, response.entry ? response.entry.word : data.word);
+    if (prefs.miniCard && response.entry) {
+      showResultCard(response.entry, response.status, lastSelectionRect);
+    } else {
+      notify(response.status, { word: response.entry ? response.entry.word : data.word });
+    }
     try {
       window.getSelection()?.removeAllRanges();
     } catch {
@@ -311,15 +467,28 @@
     ytMaybeResume();
   }
 
-  function notify(status, word) {
-    if (status === "duplicate") {
-      showToast(`«${word}» уже в словаре`);
-    } else if (status === "empty") {
+  function notify(status, payload = {}) {
+    if (status === "empty") {
       showToast("Сначала выделите слово или фразу");
-    } else if (status === "translated") {
-      showToast(word); // готовая строка «слово — перевод»
+      return;
+    }
+    if (status === "enriched") {
+      // Перевод доехал: обновляем открытую карточку (в любом фрейме);
+      // без карточки — тост в главном фрейме.
+      if (payload.entry && payload.entry.id === cardEntryId) {
+        updateResultCard(payload.entry);
+      } else if (!prefs.miniCard && window === window.top && payload.entry?.translation) {
+        showToast(`«${payload.entry.word}» — ${payload.entry.translation}`);
+      }
+      return;
+    }
+    // added / duplicate (контекстное меню и горячая клавиша)
+    if (prefs.miniCard && payload.entry) {
+      showResultCard(payload.entry, status, null);
+    } else if (status === "duplicate") {
+      showToast(`«${payload.word}» уже в словаре`);
     } else {
-      showToast(`Сохранено: «${word}»`);
+      showToast(`Сохранено: «${payload.word}»`);
     }
   }
 
@@ -329,20 +498,7 @@
   // Субтитры делаем выделяемыми, а при наведении ставим видео на паузу
   // (настройка), чтобы успеть выделить слово до смены реплики.
   if (IS_YOUTUBE) {
-    let pauseOnHover = true;
     let pausedByUs = false;
-    try {
-      chrome.storage.local.get("vc_settings").then((d) => {
-        if (d?.vc_settings?.ytPauseOnHover !== undefined) pauseOnHover = Boolean(d.vc_settings.ytPauseOnHover);
-      });
-      chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === "local" && changes.vc_settings?.newValue) {
-          pauseOnHover = Boolean(changes.vc_settings.newValue.ytPauseOnHover);
-        }
-      });
-    } catch {
-      // расширение перезагружено — оставляем значение по умолчанию
-    }
 
     const style = document.createElement("style");
     style.setAttribute("data-vc-style", "");
@@ -362,7 +518,7 @@
     document.addEventListener(
       "mouseover",
       (e) => {
-        if (!pauseOnHover || !inCaptions(e.target)) return;
+        if (!prefs.ytPauseOnHover || !inCaptions(e.target)) return;
         const video = findVideo();
         if (video && !video.paused) {
           video.pause();
@@ -413,6 +569,7 @@
     (e) => {
       if (host && e.composedPath().includes(host)) return;
       hideBubble();
+      hideCard();
     },
     opts
   );
@@ -420,7 +577,10 @@
   document.addEventListener(
     "keydown",
     (e) => {
-      if (e.key === "Escape") hideBubble();
+      if (e.key === "Escape") {
+        hideBubble();
+        hideCard();
+      }
     },
     opts
   );
@@ -455,7 +615,7 @@
     }
     if (message?.type === "vc-notify") {
       const status = message.payload?.status;
-      notify(status, message.payload?.word || "");
+      notify(status, message.payload || {});
       if (status === "added" || status === "duplicate") ytMaybeResume();
       sendResponse({ ok: true });
       return false;

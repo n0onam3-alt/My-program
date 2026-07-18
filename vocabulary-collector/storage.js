@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = {
   // пустая строка отключает определения. Меняется на вкладке настроек.
   dictKey: "59607201-1ba2-43a4-b190-73df9182cd0a",
   ytPauseOnHover: true, // YouTube: пауза при наведении на субтитры
+  miniCard: true, // карточка с переводом на странице сразу после сохранения
 };
 
 export async function loadSettings() {
