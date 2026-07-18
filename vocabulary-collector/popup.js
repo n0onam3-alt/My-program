@@ -16,8 +16,10 @@ const els = {
   cardLeft: $("card-left"),
   cardWord: $("card-word"),
   cardBack: $("card-back"),
+  cardPhonetic: $("card-phonetic"),
   cardTranslation: $("card-translation"),
   cardVariants: $("card-variants"),
+  cardDefinitions: $("card-definitions"),
   cardContext: $("card-context"),
   cardSource: $("card-source"),
   btnShow: $("btn-show"),
@@ -25,6 +27,7 @@ const els = {
   btnTranslate: $("btn-translate"),
   setLang: $("set-lang"),
   setAuto: $("set-auto"),
+  setDictKey: $("set-dict-key"),
   gradeButtons: $("grade-buttons"),
   search: $("search"),
   wordList: $("word-list"),
@@ -119,6 +122,7 @@ function renderReview() {
   els.cardState.textContent = STATE_LABELS[current.srs.state] || "";
   els.cardLeft.textContent = `осталось: ${queue.length}`;
   els.cardWord.textContent = current.word;
+  renderPhonetic(current);
 
   els.cardBack.classList.add("hidden");
   els.gradeButtons.classList.add("hidden");
@@ -160,6 +164,38 @@ function safeHttpUrl(url) {
   return typeof url === "string" && /^https?:\/\//i.test(url) ? url : "";
 }
 
+function renderPhonetic(entry) {
+  const phonetic = entry.phonetic || "";
+  els.cardPhonetic.textContent = phonetic ? `\\ ${phonetic} \\` : "";
+  els.cardPhonetic.classList.toggle("hidden", !phonetic);
+}
+
+// Толкования Merriam-Webster по частям речи.
+function renderDefinitions(entry) {
+  els.cardDefinitions.textContent = "";
+  const groups = Array.isArray(entry.definitions) ? entry.definitions : [];
+  if (!groups.length) {
+    els.cardDefinitions.classList.add("hidden");
+    return;
+  }
+  els.cardDefinitions.classList.remove("hidden");
+  for (const group of groups) {
+    if (group.pos) {
+      const pos = document.createElement("span");
+      pos.className = "def-pos";
+      pos.textContent = group.pos;
+      els.cardDefinitions.append(pos);
+    }
+    const list = document.createElement("ol");
+    for (const def of group.defs || []) {
+      const li = document.createElement("li");
+      li.textContent = def;
+      list.append(li);
+    }
+    els.cardDefinitions.append(list);
+  }
+}
+
 // Варианты перевода по частям речи; клик по варианту делает его переводом.
 function renderVariants(entry) {
   els.cardVariants.textContent = "";
@@ -199,6 +235,7 @@ function showAnswer() {
 
   els.cardTranslation.value = current.translation || "";
   renderVariants(current);
+  renderDefinitions(current);
   renderContextHighlighted(current.context, current.word);
 
   const url = safeHttpUrl(current.url);
@@ -394,7 +431,10 @@ function exportTsv() {
       .replace(/"/g, "&quot;")
       .trim();
   const lines = words.map((w) => {
-    const back = [clean(w.translation), clean(w.context)].filter(Boolean).join("<br>");
+    const defs = (Array.isArray(w.definitions) ? w.definitions : [])
+      .map((d) => [d.pos, (d.defs || []).join("; ")].filter(Boolean).join(": "))
+      .join(" • ");
+    const back = [clean(w.translation), clean(defs), clean(w.context)].filter(Boolean).join("<br>");
     return `${clean(w.word)}\t${back}`;
   });
   download(`vocabulary-anki-${today()}.txt`, "text/tab-separated-values", lines.join("\n") + "\n");
@@ -458,6 +498,8 @@ els.btnTranslate.addEventListener("click", async () => {
     current = response.entry;
     if (!els.cardTranslation.value) els.cardTranslation.value = current.translation || "";
     renderVariants(current);
+    renderDefinitions(current);
+    renderPhonetic(current);
   }
 });
 
@@ -518,6 +560,8 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
       els.cardTranslation.value = fresh.translation;
     }
     renderVariants(fresh);
+    renderDefinitions(fresh);
+    renderPhonetic(fresh);
   }
 });
 
@@ -546,7 +590,7 @@ async function initSettings() {
     els.setLang.append(option);
   }
   const response = await send("vc-get-settings");
-  const settings = response.ok ? response.settings : { targetLang: "ru", autoTranslate: true };
+  const settings = response.ok ? response.settings : { targetLang: "ru", autoTranslate: true, dictKey: "" };
   if (![...els.setLang.options].some((o) => o.value === settings.targetLang)) {
     const option = document.createElement("option");
     option.value = settings.targetLang;
@@ -555,15 +599,21 @@ async function initSettings() {
   }
   els.setLang.value = settings.targetLang;
   els.setAuto.checked = Boolean(settings.autoTranslate);
+  els.setDictKey.value = settings.dictKey || "";
 
   const save = async () => {
     const saved = await send("vc-set-settings", {
-      settings: { targetLang: els.setLang.value, autoTranslate: els.setAuto.checked },
+      settings: {
+        targetLang: els.setLang.value,
+        autoTranslate: els.setAuto.checked,
+        dictKey: els.setDictKey.value.trim(),
+      },
     });
     if (!saved.ok) showError("Не удалось сохранить настройки");
   };
   els.setLang.addEventListener("change", save);
   els.setAuto.addEventListener("change", save);
+  els.setDictKey.addEventListener("change", save);
 }
 
 (async function init() {

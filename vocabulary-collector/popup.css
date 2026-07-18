@@ -169,6 +169,37 @@ main { min-height: 240px; }
 
 .variant-pos { color: var(--muted); margin-right: 2px; }
 
+.phonetic {
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  margin: -12px 0 14px;
+}
+
+.definitions {
+  margin-top: 10px;
+  padding: 8px 12px;
+  background: var(--bg-soft);
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.definitions .def-pos {
+  color: var(--accent);
+  font-weight: 600;
+  font-style: italic;
+  margin-right: 4px;
+}
+
+.definitions ol {
+  margin: 2px 0 6px;
+  padding-left: 18px;
+}
+
+.definitions ol:last-child { margin-bottom: 0; }
+.definitions li { margin: 1px 0; }
+
 .chip {
   appearance: none;
   display: inline-block;
@@ -382,7 +413,8 @@ main { min-height: 240px; }
   border-bottom: 1px solid var(--border);
 }
 
-.setting-row select {
+.setting-row select,
+.setting-row .text-setting {
   font: inherit;
   color: var(--text);
   background: var(--bg-soft);
@@ -391,6 +423,13 @@ main { min-height: 240px; }
   padding: 5px 8px;
   max-width: 180px;
 }
+
+.setting-row .text-setting {
+  font-size: 12px;
+  outline: none;
+}
+
+.setting-row .text-setting:focus { border-color: var(--accent); }
 
 .setting-row input[type="checkbox"] {
   width: 16px;

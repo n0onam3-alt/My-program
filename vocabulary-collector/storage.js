@@ -10,7 +10,10 @@ export const MAX_CONTEXT_LENGTH = 500;
 
 export const DEFAULT_SETTINGS = {
   targetLang: "ru", // язык, на который переводим
-  autoTranslate: true, // запрашивать перевод при сохранении слова
+  autoTranslate: true, // запрашивать перевод и определение при сохранении
+  // Ключ Merriam-Webster Collegiate для английских определений;
+  // пустая строка отключает определения. Меняется на вкладке настроек.
+  dictKey: "59607201-1ba2-43a4-b190-73df9182cd0a",
 };
 
 export async function loadSettings() {
@@ -53,6 +56,8 @@ export function makeEntry({ word, translation = "", context = "", url = "", titl
     title: stripInvisibles(title).replace(/\s+/g, " ").trim().slice(0, 300),
     addedAt: now,
     variants: [], // варианты перевода по частям речи: [{ pos, terms: [] }]
+    definitions: [], // толкования Merriam-Webster: [{ pos, defs: [] }]
+    phonetic: "", // транскрипция из словаря
     sourceLang: "", // определённый переводчиком язык слова (для озвучки)
     srs: newSrs(now),
   };

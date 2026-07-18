@@ -41,12 +41,14 @@
           <div class="card-word" id="card-word"></div>
           <button id="btn-speak" class="icon-btn" type="button" title="Произнести">🔊</button>
         </div>
+        <div id="card-phonetic" class="phonetic hidden"></div>
         <div id="card-back" class="hidden">
           <div class="answer-row">
             <input id="card-translation" type="text" placeholder="Добавить перевод…" autocomplete="off" />
             <button id="btn-translate" class="icon-btn" type="button" title="Перевести автоматически">🌐</button>
           </div>
           <div id="card-variants" class="variants hidden"></div>
+          <div id="card-definitions" class="definitions hidden"></div>
           <blockquote class="card-context" id="card-context"></blockquote>
           <a class="card-source" id="card-source" target="_blank" rel="noreferrer noopener"></a>
         </div>
@@ -87,13 +89,20 @@
         <select id="set-lang"></select>
       </label>
       <label class="setting-row">
-        <span>Автоперевод при сохранении</span>
+        <span>Автоперевод и определения при сохранении</span>
         <input type="checkbox" id="set-auto" />
+      </label>
+      <label class="setting-row">
+        <span>Ключ Merriam-Webster</span>
+        <input type="text" id="set-dict-key" class="text-setting" placeholder="ключ API" autocomplete="off" />
       </label>
       <p class="settings-note">
         Перевод и варианты запрашиваются у Google Translate (более 100 языков,
-        язык слова определяется автоматически). Слово при этом отправляется на
-        сервер Google — выключите автоперевод, если нужен полностью офлайн-режим.
+        язык слова определяется автоматически). Определения на английском —
+        из словаря Merriam-Webster Collegiate по ключу выше (бесплатный лимит —
+        1000 запросов в день; очистите поле, чтобы отключить определения).
+        Наружу уходит только само слово — выключите автоперевод, если нужен
+        полностью офлайн-режим.
       </p>
       <p class="settings-note">
         📱 На телефоне: экспортируйте словарь для Anki (вкладка «Словарь») и

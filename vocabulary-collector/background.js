@@ -66,8 +66,8 @@ async function addWord(payload, sender) {
     return { ok: true, status: "added", entry };
   });
   if (result.ok && result.status === "added") {
-    // Перевод — в фоне, не задерживая ответ странице.
-    translateEntry(result.entry.id, { notifyTabId: sender?.tab?.id });
+    // Перевод и определение — в фоне, не задерживая ответ странице.
+    enrichEntry(result.entry.id, { notifyTabId: sender?.tab?.id });
   }
   return result;
 }
@@ -109,25 +109,77 @@ function sanitizeVariants(variants) {
     .filter((v) => v.terms.length > 0);
 }
 
-// force: перевод по явной просьбе из popup — работает даже при выключенном
+// ---- Определения (Merriam-Webster Collegiate) ----
+
+const DICT_URL = "https://dictionaryapi.com/api/v3/references/collegiate/json/";
+
+async function fetchDefinitions(word, key) {
+  const res = await fetch(`${DICT_URL}${encodeURIComponent(word)}?key=${encodeURIComponent(key)}`);
+  if (!res.ok) throw new Error(`dict http ${res.status}`);
+  const data = await res.json();
+  // При опечатке API возвращает массив строк-подсказок вместо словарных статей.
+  const entries = (Array.isArray(data) ? data : []).filter(
+    (e) => e && typeof e === "object" && Array.isArray(e.shortdef) && e.shortdef.length > 0
+  );
+  // Сначала точные статьи ("test:1", "test:2"), иначе — что нашлось
+  // (словоформа вроде "running" ведёт к статье "run").
+  const lower = word.toLowerCase();
+  const exact = entries.filter((e) => String(e.meta?.id || "").split(":")[0].toLowerCase() === lower);
+  const picked = (exact.length ? exact : entries).slice(0, 3);
+  const definitions = picked.map((e) => ({
+    pos: typeof e.fl === "string" ? e.fl : "",
+    defs: e.shortdef.filter((d) => typeof d === "string"),
+  }));
+  const phonetic = picked[0]?.hwi?.prs?.[0]?.mw;
+  return { definitions, phonetic: typeof phonetic === "string" ? phonetic : "" };
+}
+
+function sanitizeDefinitions(definitions) {
+  return (Array.isArray(definitions) ? definitions : [])
+    .slice(0, 3)
+    .map((d) => ({
+      pos: typeof d?.pos === "string" ? d.pos.slice(0, 40) : "",
+      defs: (Array.isArray(d?.defs) ? d.defs : [])
+        .filter((x) => typeof x === "string")
+        .slice(0, 3)
+        .map((x) => x.slice(0, 300)),
+    }))
+    .filter((d) => d.defs.length > 0);
+}
+
+// Обогащение карточки: перевод (Google) и определение (Merriam-Webster)
+// запрашиваются параллельно; отказ одного источника не мешает другому.
+// force — по явной просьбе из popup, работает даже при выключенном
 // автопереводе. Ручной перевод пользователя никогда не перезаписываем.
-async function translateEntry(id, { notifyTabId, force = false } = {}) {
+async function enrichEntry(id, { notifyTabId, force = false } = {}) {
   try {
     const settings = await loadSettings();
     if (!settings.autoTranslate && !force) return null;
     const words = await loadWords();
     const target = words.find((w) => w.id === id);
     if (!target) return null;
-    const t = await fetchTranslation(target.word, settings.targetLang);
+    const [tr, df] = await Promise.allSettled([
+      fetchTranslation(target.word, settings.targetLang),
+      settings.dictKey ? fetchDefinitions(target.word, settings.dictKey) : Promise.reject(new Error("no-key")),
+    ]);
+    const t = tr.status === "fulfilled" ? tr.value : null;
+    const d = df.status === "fulfilled" ? df.value : null;
+    if (!t && !d) return null;
     const updated = await serialized(async () => {
       const all = await loadWords();
       const entry = all.find((w) => w.id === id);
       if (!entry) return null;
-      if (!entry.translation && t.main && wordKey(t.main) !== wordKey(entry.word)) {
-        entry.translation = t.main.slice(0, 200);
+      if (t) {
+        if (!entry.translation && t.main && wordKey(t.main) !== wordKey(entry.word)) {
+          entry.translation = t.main.slice(0, 200);
+        }
+        entry.variants = sanitizeVariants(t.variants);
+        entry.sourceLang = t.detected.slice(0, 10);
       }
-      entry.variants = sanitizeVariants(t.variants);
-      entry.sourceLang = t.detected.slice(0, 10);
+      if (d) {
+        entry.definitions = sanitizeDefinitions(d.definitions);
+        if (d.phonetic) entry.phonetic = d.phonetic.slice(0, 80);
+      }
       await saveWords(all);
       return entry;
     });
@@ -136,7 +188,7 @@ async function translateEntry(id, { notifyTabId, force = false } = {}) {
     }
     return updated;
   } catch {
-    return null; // нет сети или сервис недоступен — перевод останется ручным
+    return null; // нет сети или сервисы недоступны — карточка останется ручной
   }
 }
 
@@ -205,6 +257,8 @@ async function importWords({ words: incoming }) {
       });
       if (typeof raw?.addedAt === "number") entry.addedAt = raw.addedAt;
       entry.variants = sanitizeVariants(raw?.variants);
+      entry.definitions = sanitizeDefinitions(raw?.definitions);
+      if (typeof raw?.phonetic === "string") entry.phonetic = raw.phonetic.slice(0, 80);
       if (typeof raw?.sourceLang === "string") entry.sourceLang = raw.sourceLang.slice(0, 10);
       // Прогресс повторений переносим, если он похож на наш формат.
       const srs = raw?.srs;
@@ -248,7 +302,7 @@ const handlers = {
   "vc-import": importWords,
   "vc-get-all": getAll,
   "vc-translate": async ({ id }) => {
-    const entry = await translateEntry(id, { force: true });
+    const entry = await enrichEntry(id, { force: true });
     return entry ? { ok: true, entry } : { ok: false, error: "translate-failed" };
   },
   "vc-get-settings": async () => ({ ok: true, settings: await loadSettings() }),
@@ -259,6 +313,8 @@ const handlers = {
           ? settings.targetLang
           : DEFAULT_SETTINGS.targetLang,
       autoTranslate: Boolean(settings?.autoTranslate),
+      dictKey:
+        typeof settings?.dictKey === "string" ? settings.dictKey.trim().slice(0, 100) : DEFAULT_SETTINGS.dictKey,
     };
     await saveSettings(clean);
     return { ok: true, settings: clean };
