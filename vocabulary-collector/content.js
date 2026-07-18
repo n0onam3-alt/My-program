@@ -57,13 +57,13 @@
         position: fixed;
         display: none;
         align-items: center;
-        gap: 6px;
-        padding: 6px 10px;
+        gap: 8px;
+        padding: 10px 16px;
         background: #1f2a3a;
         color: #fff;
-        border-radius: 8px;
-        font: 500 13px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
-        box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+        border-radius: 10px;
+        font: 600 15px/1.2 system-ui, -apple-system, "Segoe UI", sans-serif;
+        box-shadow: 0 5px 18px rgba(0, 0, 0, 0.4);
         cursor: pointer;
         user-select: none;
         border: none;
@@ -72,12 +72,12 @@
       .vc-bubble:hover { background: #2c3c54; }
       .vc-bubble .vc-plus {
         display: inline-block;
-        width: 16px; height: 16px;
+        width: 20px; height: 20px;
         border-radius: 50%;
         background: #3b7dd8;
         color: #fff;
         text-align: center;
-        font: 700 12px/16px system-ui, sans-serif;
+        font: 700 15px/20px system-ui, sans-serif;
       }
       .vc-toast {
         position: fixed;
@@ -295,6 +295,8 @@
       showToast(`«${word}» уже в словаре`);
     } else if (status === "empty") {
       showToast("Сначала выделите слово или фразу");
+    } else if (status === "translated") {
+      showToast(word); // готовая строка «слово — перевод»
     } else {
       showToast(`Сохранено: «${word}»`);
     }

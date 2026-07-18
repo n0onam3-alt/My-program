@@ -4,8 +4,11 @@
 import { gradeSrs, newSrs, countDue, RATINGS } from "./srs.js";
 import {
   STORAGE_KEY,
+  DEFAULT_SETTINGS,
   loadWords,
   saveWords,
+  loadSettings,
+  saveSettings,
   makeEntry,
   wordKey,
   isValidWord,
@@ -44,8 +47,8 @@ async function updateBadge() {
   }
 }
 
-async function addWord(payload) {
-  return serialized(async () => {
+async function addWord(payload, sender) {
+  const result = await serialized(async () => {
     const word = normalizeWord(payload.word);
     if (!isValidWord(word)) {
       return { ok: false, error: "invalid-word" };
@@ -62,6 +65,79 @@ async function addWord(payload) {
     await updateBadge();
     return { ok: true, status: "added", entry };
   });
+  if (result.ok && result.status === "added") {
+    // Перевод — в фоне, не задерживая ответ странице.
+    translateEntry(result.entry.id, { notifyTabId: sender?.tab?.id });
+  }
+  return result;
+}
+
+// ---- Автоперевод (Google Translate, без ключа) ----
+
+const TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single";
+
+async function fetchTranslation(word, targetLang) {
+  const params = new URLSearchParams({ client: "gtx", sl: "auto", tl: targetLang, hl: targetLang, q: word });
+  params.append("dt", "t"); // основной перевод
+  params.append("dt", "bd"); // словарные варианты по частям речи
+  const res = await fetch(`${TRANSLATE_URL}?${params}`);
+  if (!res.ok) throw new Error(`translate http ${res.status}`);
+  const data = await res.json();
+  const main = (data?.[0] || [])
+    .map((part) => part?.[0] || "")
+    .join("")
+    .trim();
+  const variants = Array.isArray(data?.[1])
+    ? data[1].map((group) => ({
+        pos: typeof group?.[0] === "string" ? group[0] : "",
+        terms: Array.isArray(group?.[1]) ? group[1].filter((t) => typeof t === "string") : [],
+      }))
+    : [];
+  return { main, variants, detected: typeof data?.[2] === "string" ? data[2] : "" };
+}
+
+function sanitizeVariants(variants) {
+  return (Array.isArray(variants) ? variants : [])
+    .slice(0, 6)
+    .map((v) => ({
+      pos: typeof v?.pos === "string" ? v.pos.slice(0, 40) : "",
+      terms: (Array.isArray(v?.terms) ? v.terms : [])
+        .filter((t) => typeof t === "string")
+        .slice(0, 5)
+        .map((t) => t.slice(0, 100)),
+    }))
+    .filter((v) => v.terms.length > 0);
+}
+
+// force: перевод по явной просьбе из popup — работает даже при выключенном
+// автопереводе. Ручной перевод пользователя никогда не перезаписываем.
+async function translateEntry(id, { notifyTabId, force = false } = {}) {
+  try {
+    const settings = await loadSettings();
+    if (!settings.autoTranslate && !force) return null;
+    const words = await loadWords();
+    const target = words.find((w) => w.id === id);
+    if (!target) return null;
+    const t = await fetchTranslation(target.word, settings.targetLang);
+    const updated = await serialized(async () => {
+      const all = await loadWords();
+      const entry = all.find((w) => w.id === id);
+      if (!entry) return null;
+      if (!entry.translation && t.main && wordKey(t.main) !== wordKey(entry.word)) {
+        entry.translation = t.main.slice(0, 200);
+      }
+      entry.variants = sanitizeVariants(t.variants);
+      entry.sourceLang = t.detected.slice(0, 10);
+      await saveWords(all);
+      return entry;
+    });
+    if (updated && updated.translation && notifyTabId !== undefined) {
+      notifyTab(notifyTabId, "translated", `«${updated.word}» — ${updated.translation}`);
+    }
+    return updated;
+  } catch {
+    return null; // нет сети или сервис недоступен — перевод останется ручным
+  }
 }
 
 async function gradeWord({ id, rating }) {
@@ -128,6 +204,8 @@ async function importWords({ words: incoming }) {
         title: raw?.title,
       });
       if (typeof raw?.addedAt === "number") entry.addedAt = raw.addedAt;
+      entry.variants = sanitizeVariants(raw?.variants);
+      if (typeof raw?.sourceLang === "string") entry.sourceLang = raw.sourceLang.slice(0, 10);
       // Прогресс повторений переносим, если он похож на наш формат.
       const srs = raw?.srs;
       if (
@@ -169,6 +247,22 @@ const handlers = {
   "vc-delete": deleteWord,
   "vc-import": importWords,
   "vc-get-all": getAll,
+  "vc-translate": async ({ id }) => {
+    const entry = await translateEntry(id, { force: true });
+    return entry ? { ok: true, entry } : { ok: false, error: "translate-failed" };
+  },
+  "vc-get-settings": async () => ({ ok: true, settings: await loadSettings() }),
+  "vc-set-settings": async ({ settings }) => {
+    const clean = {
+      targetLang:
+        typeof settings?.targetLang === "string" && /^[a-zA-Z-]{2,7}$/.test(settings.targetLang)
+          ? settings.targetLang
+          : DEFAULT_SETTINGS.targetLang,
+      autoTranslate: Boolean(settings?.autoTranslate),
+    };
+    await saveSettings(clean);
+    return { ok: true, settings: clean };
+  },
   "vc-refresh-badge": async () => {
     await updateBadge();
     return { ok: true };
@@ -178,7 +272,7 @@ const handlers = {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const handler = handlers[message?.type];
   if (!handler) return false;
-  handler(message.payload || {})
+  handler(message.payload || {}, sender)
     .then(sendResponse)
     .catch((e) => sendResponse({ ok: false, error: String(e && e.message ? e.message : e) }));
   return true; // асинхронный ответ
@@ -215,12 +309,15 @@ async function saveFromTab(tab, fallbackText, fallbackUrl) {
   }
   // tab.url/tab.title доступны только с permission "tabs", поэтому источник
   // берём из ответа content-скрипта, а запасной url — из info.pageUrl.
-  const result = await addWord({
-    word,
-    context: fromPage?.context || "",
-    url: fromPage?.url || fallbackUrl || tab.url || "",
-    title: fromPage?.title || tab.title || "",
-  });
+  const result = await addWord(
+    {
+      word,
+      context: fromPage?.context || "",
+      url: fromPage?.url || fallbackUrl || tab.url || "",
+      title: fromPage?.title || tab.title || "",
+    },
+    { tab: { id: tab.id } }
+  );
   if (result.ok) {
     await notifyTab(tab.id, result.status, result.entry?.word || word);
   }

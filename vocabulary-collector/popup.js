@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 const els = {
   stats: $("stats"),
   tabs: document.querySelectorAll(".tab"),
-  panes: { review: $("pane-review"), list: $("pane-list") },
+  panes: { review: $("pane-review"), list: $("pane-list"), settings: $("pane-settings") },
   reviewEmpty: $("review-empty"),
   reviewNone: $("review-none"),
   reviewNextDue: $("review-next-due"),
@@ -17,9 +17,14 @@ const els = {
   cardWord: $("card-word"),
   cardBack: $("card-back"),
   cardTranslation: $("card-translation"),
+  cardVariants: $("card-variants"),
   cardContext: $("card-context"),
   cardSource: $("card-source"),
   btnShow: $("btn-show"),
+  btnSpeak: $("btn-speak"),
+  btnTranslate: $("btn-translate"),
+  setLang: $("set-lang"),
+  setAuto: $("set-auto"),
   gradeButtons: $("grade-buttons"),
   search: $("search"),
   wordList: $("word-list"),
@@ -155,11 +160,45 @@ function safeHttpUrl(url) {
   return typeof url === "string" && /^https?:\/\//i.test(url) ? url : "";
 }
 
+// Варианты перевода по частям речи; клик по варианту делает его переводом.
+function renderVariants(entry) {
+  els.cardVariants.textContent = "";
+  const groups = Array.isArray(entry.variants) ? entry.variants : [];
+  if (!groups.length) {
+    els.cardVariants.classList.add("hidden");
+    return;
+  }
+  els.cardVariants.classList.remove("hidden");
+  for (const group of groups) {
+    const row = document.createElement("div");
+    if (group.pos) {
+      const pos = document.createElement("span");
+      pos.className = "variant-pos";
+      pos.textContent = group.pos + ":";
+      row.append(pos);
+    }
+    for (const term of group.terms || []) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip";
+      chip.textContent = term;
+      chip.title = "Использовать как перевод";
+      chip.addEventListener("click", () => {
+        els.cardTranslation.value = term;
+        saveTranslationDraft();
+      });
+      row.append(chip);
+    }
+    els.cardVariants.append(row);
+  }
+}
+
 function showAnswer() {
   if (!current || answerShown || grading) return;
   answerShown = true;
 
   els.cardTranslation.value = current.translation || "";
+  renderVariants(current);
   renderContextHighlighted(current.context, current.word);
 
   const url = safeHttpUrl(current.url);
@@ -396,6 +435,32 @@ els.tabs.forEach((tab) => tab.addEventListener("click", () => switchTab(tab.data
 els.btnShow.addEventListener("click", showAnswer);
 els.cardTranslation.addEventListener("change", saveTranslationDraft);
 
+els.btnSpeak.addEventListener("click", () => {
+  if (!current) return;
+  const utterance = new SpeechSynthesisUtterance(current.word);
+  if (current.sourceLang) utterance.lang = current.sourceLang;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(utterance);
+});
+
+els.btnTranslate.addEventListener("click", async () => {
+  if (!current || !answerShown) return;
+  els.btnTranslate.disabled = true;
+  const response = await send("vc-translate", { id: current.id });
+  els.btnTranslate.disabled = false;
+  if (!response.ok) {
+    showError("Перевод недоступен — проверьте интернет");
+    return;
+  }
+  const idx = words.findIndex((w) => w.id === response.entry.id);
+  if (idx !== -1) words[idx] = response.entry;
+  if (current.id === response.entry.id) {
+    current = response.entry;
+    if (!els.cardTranslation.value) els.cardTranslation.value = current.translation || "";
+    renderVariants(current);
+  }
+});
+
 els.gradeButtons.querySelectorAll(".grade").forEach((btn) => {
   btn.addEventListener("click", () => grade(btn.dataset.rating));
 });
@@ -440,13 +505,71 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "local" || !changes.vc_words || grading) return;
   await reload();
   renderList();
-  if (!answerShown) renderReview();
-  else renderStats();
+  if (!answerShown) {
+    renderReview();
+    return;
+  }
+  renderStats();
+  // Автоперевод мог прийти, пока открыт ответ, — подтягиваем его в карточку.
+  const fresh = current && words.find((w) => w.id === current.id);
+  if (fresh) {
+    current = fresh;
+    if (!els.cardTranslation.value && fresh.translation) {
+      els.cardTranslation.value = fresh.translation;
+    }
+    renderVariants(fresh);
+  }
 });
+
+// ---- Настройки ----
+
+// Код языка -> подпись; Google Translate принимает и другие коды (100+ языков).
+const LANGS = [
+  ["ru", "Русский"], ["en", "English"], ["uk", "Українська"], ["be", "Беларуская"],
+  ["kk", "Қазақша"], ["uz", "Oʻzbekcha"], ["az", "Azərbaycanca"], ["ka", "ქართული"],
+  ["hy", "Հայերեն"], ["de", "Deutsch"], ["fr", "Français"], ["es", "Español"],
+  ["it", "Italiano"], ["pt", "Português"], ["pl", "Polski"], ["cs", "Čeština"],
+  ["sk", "Slovenčina"], ["nl", "Nederlands"], ["sv", "Svenska"], ["no", "Norsk"],
+  ["da", "Dansk"], ["fi", "Suomi"], ["et", "Eesti"], ["lv", "Latviešu"],
+  ["lt", "Lietuvių"], ["ro", "Română"], ["hu", "Magyar"], ["el", "Ελληνικά"],
+  ["bg", "Български"], ["sr", "Српски"], ["tr", "Türkçe"], ["ar", "العربية"],
+  ["he", "עברית"], ["fa", "فارسی"], ["hi", "हिन्दी"], ["zh-CN", "中文"],
+  ["ja", "日本語"], ["ko", "한국어"], ["vi", "Tiếng Việt"], ["th", "ไทย"],
+  ["id", "Bahasa Indonesia"],
+];
+
+async function initSettings() {
+  for (const [code, label] of LANGS) {
+    const option = document.createElement("option");
+    option.value = code;
+    option.textContent = label;
+    els.setLang.append(option);
+  }
+  const response = await send("vc-get-settings");
+  const settings = response.ok ? response.settings : { targetLang: "ru", autoTranslate: true };
+  if (![...els.setLang.options].some((o) => o.value === settings.targetLang)) {
+    const option = document.createElement("option");
+    option.value = settings.targetLang;
+    option.textContent = settings.targetLang;
+    els.setLang.append(option);
+  }
+  els.setLang.value = settings.targetLang;
+  els.setAuto.checked = Boolean(settings.autoTranslate);
+
+  const save = async () => {
+    const saved = await send("vc-set-settings", {
+      settings: { targetLang: els.setLang.value, autoTranslate: els.setAuto.checked },
+    });
+    if (!saved.ok) showError("Не удалось сохранить настройки");
+  };
+  els.setLang.addEventListener("change", save);
+  els.setAuto.addEventListener("change", save);
+}
 
 (async function init() {
   send("vc-refresh-badge"); // бейдж мог устареть с закрытым popup
   await reload();
   renderReview();
   renderList();
+  initSettings();
 })();

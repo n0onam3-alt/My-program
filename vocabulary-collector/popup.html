@@ -14,6 +14,7 @@
   <nav class="tabs">
     <button class="tab active" data-tab="review" id="tab-review">Повторение</button>
     <button class="tab" data-tab="list" id="tab-list">Словарь</button>
+    <button class="tab tab-icon" data-tab="settings" id="tab-settings" title="Настройки">⚙️</button>
   </nav>
 
   <div id="error-banner" class="error-banner hidden"></div>
@@ -36,11 +37,16 @@
           <span id="card-state" class="pill"></span>
           <span id="card-left" class="muted"></span>
         </div>
-        <div class="card-word" id="card-word"></div>
+        <div class="card-word-row">
+          <div class="card-word" id="card-word"></div>
+          <button id="btn-speak" class="icon-btn" type="button" title="Произнести">🔊</button>
+        </div>
         <div id="card-back" class="hidden">
           <div class="answer-row">
             <input id="card-translation" type="text" placeholder="Добавить перевод…" autocomplete="off" />
+            <button id="btn-translate" class="icon-btn" type="button" title="Перевести автоматически">🌐</button>
           </div>
+          <div id="card-variants" class="variants hidden"></div>
           <blockquote class="card-context" id="card-context"></blockquote>
           <a class="card-source" id="card-source" target="_blank" rel="noreferrer noopener"></a>
         </div>
@@ -72,6 +78,29 @@
         <button id="btn-import" class="link-btn">Импорт JSON</button>
         <input id="import-file" type="file" accept="application/json,.json" class="hidden" />
       </footer>
+    </section>
+
+    <!-- Вкладка настроек -->
+    <section class="pane" id="pane-settings">
+      <label class="setting-row">
+        <span>Язык перевода</span>
+        <select id="set-lang"></select>
+      </label>
+      <label class="setting-row">
+        <span>Автоперевод при сохранении</span>
+        <input type="checkbox" id="set-auto" />
+      </label>
+      <p class="settings-note">
+        Перевод и варианты запрашиваются у Google Translate (более 100 языков,
+        язык слова определяется автоматически). Слово при этом отправляется на
+        сервер Google — выключите автоперевод, если нужен полностью офлайн-режим.
+      </p>
+      <p class="settings-note">
+        📱 На телефоне: экспортируйте словарь для Anki (вкладка «Словарь») и
+        повторяйте в бесплатном AnkiDroid / AnkiMobile — прогресс алгоритма
+        сохранится в Anki. Либо поставьте это расширение в Android-браузер с
+        поддержкой расширений (например, Яндекс Браузер или Kiwi).
+      </p>
     </section>
   </main>
 
