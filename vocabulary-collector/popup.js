@@ -7,19 +7,40 @@ const $ = (id) => document.getElementById(id);
 const els = {
   stats: $("stats"),
   tabs: document.querySelectorAll(".tab"),
-  panes: { review: $("pane-review"), list: $("pane-list") },
+  panes: { review: $("pane-review"), list: $("pane-list"), settings: $("pane-settings") },
   reviewEmpty: $("review-empty"),
   reviewNone: $("review-none"),
   reviewNextDue: $("review-next-due"),
+  reviewStreak: $("review-streak"),
   card: $("review-card"),
   cardState: $("card-state"),
   cardLeft: $("card-left"),
   cardWord: $("card-word"),
   cardBack: $("card-back"),
+  cardPhonetic: $("card-phonetic"),
   cardTranslation: $("card-translation"),
+  cardVariants: $("card-variants"),
+  cardDefinitions: $("card-definitions"),
   cardContext: $("card-context"),
   cardSource: $("card-source"),
   btnShow: $("btn-show"),
+  btnSpeak: $("btn-speak"),
+  btnTranslate: $("btn-translate"),
+  setLang: $("set-lang"),
+  setAuto: $("set-auto"),
+  setDictKey: $("set-dict-key"),
+  setYtPause: $("set-yt-pause"),
+  syncLoggedOut: $("sync-logged-out"),
+  syncLoggedIn: $("sync-logged-in"),
+  syncEmail: $("sync-email"),
+  syncPassword: $("sync-password"),
+  syncAccount: $("sync-account"),
+  syncLast: $("sync-last"),
+  btnSignIn: $("btn-sign-in"),
+  btnSignUp: $("btn-sign-up"),
+  btnSignOut: $("btn-sign-out"),
+  btnSyncNow: $("btn-sync-now"),
+  statsBlock: $("stats-block"),
   gradeButtons: $("grade-buttons"),
   search: $("search"),
   wordList: $("word-list"),
@@ -96,6 +117,7 @@ function renderReview() {
     const nextDue = Math.min(...words.map((w) => w.srs.due));
     els.reviewNextDue.textContent =
       nextDue === Infinity ? "" : `Следующая карточка через ${formatInterval(Math.max(0, nextDue - now))}`;
+    renderStreak();
     current = null;
     // Шаги обучения — минутные: перерисуемся, когда карточка снова дозреет,
     // чтобы открытый popup не показывал устаревшее «на сегодня всё».
@@ -114,6 +136,7 @@ function renderReview() {
   els.cardState.textContent = STATE_LABELS[current.srs.state] || "";
   els.cardLeft.textContent = `осталось: ${queue.length}`;
   els.cardWord.textContent = current.word;
+  renderPhonetic(current);
 
   els.cardBack.classList.add("hidden");
   els.gradeButtons.classList.add("hidden");
@@ -155,11 +178,130 @@ function safeHttpUrl(url) {
   return typeof url === "string" && /^https?:\/\//i.test(url) ? url : "";
 }
 
+// ---- Серия дней и статистика ----
+
+function dayKey(d) {
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+async function loadStats() {
+  const data = await chrome.storage.local.get("vc_stats");
+  return data.vc_stats || { days: {}, totalReviews: 0 };
+}
+
+function computeStreak(days) {
+  const cursor = new Date();
+  let streak = 0;
+  // Серия не рвётся, если сегодня ещё не повторяли — считаем со вчера.
+  if (!days[dayKey(cursor)]) cursor.setDate(cursor.getDate() - 1);
+  while (days[dayKey(cursor)]) {
+    streak += 1;
+    cursor.setDate(cursor.getDate() - 1);
+  }
+  return streak;
+}
+
+async function renderStreak() {
+  const stats = await loadStats();
+  const streak = computeStreak(stats.days || {});
+  const today = (stats.days || {})[dayKey(new Date())] || 0;
+  const parts = [];
+  if (streak > 0) parts.push(`🔥 Серия: ${streak} дн.`);
+  if (today > 0) parts.push(`сегодня: ${today} повторений`);
+  els.reviewStreak.textContent = parts.join(" · ");
+}
+
+async function renderStatsBlock() {
+  const stats = await loadStats();
+  const learned = words.filter((w) => w.srs?.state === "review" && (w.srs.interval || 0) >= 21).length;
+  const streak = computeStreak(stats.days || {});
+  els.statsBlock.textContent = "";
+  const lines = [
+    `Всего слов: ${words.length}`,
+    `Выучено (интервал от 3 недель): ${learned}`,
+    `Повторений за всё время: ${stats.totalReviews || 0}`,
+    `Серия дней: ${streak}`,
+  ];
+  for (const line of lines) {
+    const div = document.createElement("div");
+    div.textContent = line;
+    els.statsBlock.append(div);
+  }
+}
+
+function renderPhonetic(entry) {
+  const phonetic = entry.phonetic || "";
+  els.cardPhonetic.textContent = phonetic ? `\\ ${phonetic} \\` : "";
+  els.cardPhonetic.classList.toggle("hidden", !phonetic);
+}
+
+// Толкования Merriam-Webster по частям речи.
+function renderDefinitions(entry) {
+  els.cardDefinitions.textContent = "";
+  const groups = Array.isArray(entry.definitions) ? entry.definitions : [];
+  if (!groups.length) {
+    els.cardDefinitions.classList.add("hidden");
+    return;
+  }
+  els.cardDefinitions.classList.remove("hidden");
+  for (const group of groups) {
+    if (group.pos) {
+      const pos = document.createElement("span");
+      pos.className = "def-pos";
+      pos.textContent = group.pos;
+      els.cardDefinitions.append(pos);
+    }
+    const list = document.createElement("ol");
+    for (const def of group.defs || []) {
+      const li = document.createElement("li");
+      li.textContent = def;
+      list.append(li);
+    }
+    els.cardDefinitions.append(list);
+  }
+}
+
+// Варианты перевода по частям речи; клик по варианту делает его переводом.
+function renderVariants(entry) {
+  els.cardVariants.textContent = "";
+  const groups = Array.isArray(entry.variants) ? entry.variants : [];
+  if (!groups.length) {
+    els.cardVariants.classList.add("hidden");
+    return;
+  }
+  els.cardVariants.classList.remove("hidden");
+  for (const group of groups) {
+    const row = document.createElement("div");
+    if (group.pos) {
+      const pos = document.createElement("span");
+      pos.className = "variant-pos";
+      pos.textContent = group.pos + ":";
+      row.append(pos);
+    }
+    for (const term of group.terms || []) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "chip";
+      chip.textContent = term;
+      chip.title = "Использовать как перевод";
+      chip.addEventListener("click", () => {
+        els.cardTranslation.value = term;
+        saveTranslationDraft();
+      });
+      row.append(chip);
+    }
+    els.cardVariants.append(row);
+  }
+}
+
 function showAnswer() {
   if (!current || answerShown || grading) return;
   answerShown = true;
 
   els.cardTranslation.value = current.translation || "";
+  renderVariants(current);
+  renderDefinitions(current);
   renderContextHighlighted(current.context, current.word);
 
   const url = safeHttpUrl(current.url);
@@ -220,6 +362,7 @@ async function grade(rating) {
   }
   renderReview();
   renderList();
+  renderStatsBlock();
 }
 
 // ---- Словарь ----
@@ -355,7 +498,10 @@ function exportTsv() {
       .replace(/"/g, "&quot;")
       .trim();
   const lines = words.map((w) => {
-    const back = [clean(w.translation), clean(w.context)].filter(Boolean).join("<br>");
+    const defs = (Array.isArray(w.definitions) ? w.definitions : [])
+      .map((d) => [d.pos, (d.defs || []).join("; ")].filter(Boolean).join(": "))
+      .join(" • ");
+    const back = [clean(w.translation), clean(defs), clean(w.context)].filter(Boolean).join("<br>");
     return `${clean(w.word)}\t${back}`;
   });
   download(`vocabulary-anki-${today()}.txt`, "text/tab-separated-values", lines.join("\n") + "\n");
@@ -395,6 +541,34 @@ els.tabs.forEach((tab) => tab.addEventListener("click", () => switchTab(tab.data
 
 els.btnShow.addEventListener("click", showAnswer);
 els.cardTranslation.addEventListener("change", saveTranslationDraft);
+
+els.btnSpeak.addEventListener("click", () => {
+  if (!current) return;
+  const utterance = new SpeechSynthesisUtterance(current.word);
+  if (current.sourceLang) utterance.lang = current.sourceLang;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(utterance);
+});
+
+els.btnTranslate.addEventListener("click", async () => {
+  if (!current || !answerShown) return;
+  els.btnTranslate.disabled = true;
+  const response = await send("vc-translate", { id: current.id });
+  els.btnTranslate.disabled = false;
+  if (!response.ok) {
+    showError("Перевод недоступен — проверьте интернет");
+    return;
+  }
+  const idx = words.findIndex((w) => w.id === response.entry.id);
+  if (idx !== -1) words[idx] = response.entry;
+  if (current.id === response.entry.id) {
+    current = response.entry;
+    if (!els.cardTranslation.value) els.cardTranslation.value = current.translation || "";
+    renderVariants(current);
+    renderDefinitions(current);
+    renderPhonetic(current);
+  }
+});
 
 els.gradeButtons.querySelectorAll(".grade").forEach((btn) => {
   btn.addEventListener("click", () => grade(btn.dataset.rating));
@@ -440,13 +614,168 @@ chrome.storage.onChanged.addListener(async (changes, area) => {
   if (area !== "local" || !changes.vc_words || grading) return;
   await reload();
   renderList();
-  if (!answerShown) renderReview();
-  else renderStats();
+  if (!answerShown) {
+    renderReview();
+    return;
+  }
+  renderStats();
+  // Автоперевод мог прийти, пока открыт ответ, — подтягиваем его в карточку.
+  const fresh = current && words.find((w) => w.id === current.id);
+  if (fresh) {
+    current = fresh;
+    if (!els.cardTranslation.value && fresh.translation) {
+      els.cardTranslation.value = fresh.translation;
+    }
+    renderVariants(fresh);
+    renderDefinitions(fresh);
+    renderPhonetic(fresh);
+  }
 });
+
+// ---- Настройки ----
+
+// Код языка -> подпись; Google Translate принимает и другие коды (100+ языков).
+const LANGS = [
+  ["ru", "Русский"], ["en", "English"], ["uk", "Українська"], ["be", "Беларуская"],
+  ["kk", "Қазақша"], ["uz", "Oʻzbekcha"], ["az", "Azərbaycanca"], ["ka", "ქართული"],
+  ["hy", "Հայերեն"], ["de", "Deutsch"], ["fr", "Français"], ["es", "Español"],
+  ["it", "Italiano"], ["pt", "Português"], ["pl", "Polski"], ["cs", "Čeština"],
+  ["sk", "Slovenčina"], ["nl", "Nederlands"], ["sv", "Svenska"], ["no", "Norsk"],
+  ["da", "Dansk"], ["fi", "Suomi"], ["et", "Eesti"], ["lv", "Latviešu"],
+  ["lt", "Lietuvių"], ["ro", "Română"], ["hu", "Magyar"], ["el", "Ελληνικά"],
+  ["bg", "Български"], ["sr", "Српски"], ["tr", "Türkçe"], ["ar", "العربية"],
+  ["he", "עברית"], ["fa", "فارسی"], ["hi", "हिन्दी"], ["zh-CN", "中文"],
+  ["ja", "日本語"], ["ko", "한국어"], ["vi", "Tiếng Việt"], ["th", "ไทย"],
+  ["id", "Bahasa Indonesia"],
+];
+
+async function initSettings() {
+  for (const [code, label] of LANGS) {
+    const option = document.createElement("option");
+    option.value = code;
+    option.textContent = label;
+    els.setLang.append(option);
+  }
+  const response = await send("vc-get-settings");
+  const settings = response.ok ? response.settings : { targetLang: "ru", autoTranslate: true, dictKey: "" };
+  if (![...els.setLang.options].some((o) => o.value === settings.targetLang)) {
+    const option = document.createElement("option");
+    option.value = settings.targetLang;
+    option.textContent = settings.targetLang;
+    els.setLang.append(option);
+  }
+  els.setLang.value = settings.targetLang;
+  els.setAuto.checked = Boolean(settings.autoTranslate);
+  els.setDictKey.value = settings.dictKey || "";
+  els.setYtPause.checked = settings.ytPauseOnHover !== false;
+
+  const save = async () => {
+    const saved = await send("vc-set-settings", {
+      settings: {
+        targetLang: els.setLang.value,
+        autoTranslate: els.setAuto.checked,
+        dictKey: els.setDictKey.value.trim(),
+        ytPauseOnHover: els.setYtPause.checked,
+      },
+    });
+    if (!saved.ok) showError("Не удалось сохранить настройки");
+  };
+  els.setLang.addEventListener("change", save);
+  els.setAuto.addEventListener("change", save);
+  els.setDictKey.addEventListener("change", save);
+  els.setYtPause.addEventListener("change", save);
+}
+
+// ---- Синхронизация ----
+
+function formatAgo(ts) {
+  if (!ts) return "ещё не синхронизировалось";
+  const mins = Math.round((Date.now() - ts) / 60000);
+  if (mins < 1) return "только что";
+  if (mins < 60) return `${mins} мин назад`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `${hours} ч назад`;
+  return `${Math.round(hours / 24)} дн назад`;
+}
+
+async function renderSyncStatus() {
+  const status = await send("vc-auth-status");
+  if (!status.ok) return;
+  els.syncLoggedOut.classList.toggle("hidden", status.signedIn);
+  els.syncLoggedIn.classList.toggle("hidden", !status.signedIn);
+  if (status.signedIn) {
+    els.syncAccount.textContent = `Аккаунт: ${status.email}`;
+    els.syncLast.textContent = status.lastError
+      ? `Ошибка: ${status.lastError}`
+      : `Синхронизация: ${formatAgo(status.lastSyncAt)}`;
+  }
+}
+
+async function withBusy(button, fn) {
+  button.disabled = true;
+  try {
+    await fn();
+  } finally {
+    button.disabled = false;
+  }
+}
+
+els.btnSignIn.addEventListener("click", () =>
+  withBusy(els.btnSignIn, async () => {
+    const response = await send("vc-sign-in", {
+      email: els.syncEmail.value,
+      password: els.syncPassword.value,
+    });
+    if (!response.ok) {
+      showError(response.error || "Не удалось войти");
+      return;
+    }
+    els.syncPassword.value = "";
+    await renderSyncStatus();
+  })
+);
+
+els.btnSignUp.addEventListener("click", () =>
+  withBusy(els.btnSignUp, async () => {
+    const response = await send("vc-sign-up", {
+      email: els.syncEmail.value,
+      password: els.syncPassword.value,
+    });
+    if (!response.ok) {
+      showError(response.error || "Не удалось зарегистрироваться");
+      return;
+    }
+    if (response.status === "confirm-email") {
+      showError("Подтвердите почту по ссылке из письма, затем нажмите «Войти»");
+      return;
+    }
+    els.syncPassword.value = "";
+    await renderSyncStatus();
+  })
+);
+
+els.btnSignOut.addEventListener("click", async () => {
+  await send("vc-sign-out");
+  await renderSyncStatus();
+});
+
+els.btnSyncNow.addEventListener("click", () =>
+  withBusy(els.btnSyncNow, async () => {
+    const response = await send("vc-sync-now");
+    if (!response.ok) showError(`Синхронизация не удалась: ${response.error || ""}`);
+    await renderSyncStatus();
+    await reload();
+    renderList();
+    if (!answerShown) renderReview();
+  })
+);
 
 (async function init() {
   send("vc-refresh-badge"); // бейдж мог устареть с закрытым popup
   await reload();
   renderReview();
   renderList();
+  renderStatsBlock();
+  initSettings();
+  renderSyncStatus();
 })();
