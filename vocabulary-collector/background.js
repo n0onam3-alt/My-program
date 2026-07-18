@@ -14,6 +14,7 @@ import {
 
 const MENU_ID = "vc-save-selection";
 const BADGE_ALARM = "vc-badge-refresh";
+const NEXT_DUE_ALARM = "vc-next-due";
 
 // Все мутации словаря сериализуются, чтобы read-modify-write не терял данные
 // при одновременных сообщениях (например, бейдж + добавление слова).
@@ -28,10 +29,19 @@ function serialized(fn) {
 }
 
 async function updateBadge() {
+  const now = Date.now();
   const words = await loadWords();
-  const due = countDue(words);
+  const due = countDue(words, now);
   await chrome.action.setBadgeText({ text: due > 0 ? String(Math.min(due, 999)) : "" });
   await chrome.action.setBadgeBackgroundColor({ color: "#3b7dd8" });
+  // Будильник на момент, когда следующая карточка станет доступна, — иначе
+  // после минутных шагов обучения бейдж ждал бы 30-минутный опрос.
+  const nextDue = Math.min(...words.filter((w) => w.srs && w.srs.due > now).map((w) => w.srs.due));
+  if (Number.isFinite(nextDue)) {
+    chrome.alarms.create(NEXT_DUE_ALARM, { when: Math.max(nextDue, now + 5000) });
+  } else {
+    chrome.alarms.clear(NEXT_DUE_ALARM);
+  }
 }
 
 async function addWord(payload) {
@@ -123,17 +133,17 @@ async function importWords({ words: incoming }) {
       if (
         srs &&
         ["new", "learning", "review", "relearning"].includes(srs.state) &&
-        typeof srs.due === "number" &&
-        typeof srs.ease === "number" &&
-        typeof srs.interval === "number"
+        Number.isFinite(srs.due) &&
+        Number.isFinite(srs.ease) &&
+        Number.isFinite(srs.interval)
       ) {
         entry.srs = {
           state: srs.state,
-          stepIndex: Number.isInteger(srs.stepIndex) ? srs.stepIndex : 0,
-          reps: Number.isInteger(srs.reps) ? srs.reps : 0,
-          lapses: Number.isInteger(srs.lapses) ? srs.lapses : 0,
-          ease: Math.max(1.3, srs.ease),
-          interval: Math.max(0, srs.interval),
+          stepIndex: Number.isInteger(srs.stepIndex) && srs.stepIndex >= 0 ? Math.min(srs.stepIndex, 10) : 0,
+          reps: Number.isInteger(srs.reps) && srs.reps >= 0 ? srs.reps : 0,
+          lapses: Number.isInteger(srs.lapses) && srs.lapses >= 0 ? srs.lapses : 0,
+          ease: Math.min(5, Math.max(1.3, srs.ease)),
+          interval: Math.min(36500, Math.max(0, Math.round(srs.interval))),
           due: srs.due,
         };
       }
@@ -185,11 +195,24 @@ async function requestSelectionFromTab(tabId) {
   }
 }
 
+// Тост показываем только в главном фрейме, иначе он продублируется в каждом iframe.
+async function notifyTab(tabId, status, word) {
+  try {
+    await chrome.tabs.sendMessage(tabId, { type: "vc-notify", payload: { status, word } }, { frameId: 0 });
+  } catch {
+    // страница без content-скрипта (chrome://, магазин и т.п.) — молча пропускаем
+  }
+}
+
 async function saveFromTab(tab, fallbackText, fallbackUrl) {
   if (!tab || tab.id === undefined || tab.id < 0) return;
   const fromPage = await requestSelectionFromTab(tab.id);
   const word = normalizeWord(fromPage?.word || fallbackText || "");
-  if (!isValidWord(word)) return;
+  if (!isValidWord(word)) {
+    // Горячая клавиша без выделения не должна молчать.
+    await notifyTab(tab.id, "empty", "");
+    return;
+  }
   // tab.url/tab.title доступны только с permission "tabs", поэтому источник
   // берём из ответа content-скрипта, а запасной url — из info.pageUrl.
   const result = await addWord({
@@ -198,16 +221,8 @@ async function saveFromTab(tab, fallbackText, fallbackUrl) {
     url: fromPage?.url || fallbackUrl || tab.url || "",
     title: fromPage?.title || tab.title || "",
   });
-  // Показываем тост на странице, если content-скрипт доступен.
   if (result.ok) {
-    try {
-      await chrome.tabs.sendMessage(tab.id, {
-        type: "vc-notify",
-        payload: { status: result.status, word: result.entry?.word || word },
-      });
-    } catch {
-      // страница без content-скрипта (chrome://, магазин и т.п.) — молча пропускаем
-    }
+    await notifyTab(tab.id, result.status, result.entry?.word || word);
   }
 }
 
@@ -222,6 +237,21 @@ chrome.commands.onCommand.addListener(async (command) => {
   await saveFromTab(tab, "");
 });
 
+// После установки или обновления расширения content-скрипты в уже открытых
+// вкладках либо отсутствуют, либо осиротели (их chrome.runtime мёртв) —
+// внедряем свежий скрипт, чтобы не требовать перезагрузки страниц.
+async function reinjectContentScripts() {
+  const tabs = await chrome.tabs.query({});
+  await Promise.allSettled(
+    tabs.map((tab) =>
+      chrome.scripting.executeScript({
+        target: { tabId: tab.id, allFrames: true },
+        files: ["content.js"],
+      })
+    )
+  );
+}
+
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create(
     {
@@ -233,6 +263,7 @@ chrome.runtime.onInstalled.addListener(() => {
   );
   chrome.alarms.create(BADGE_ALARM, { periodInMinutes: 30 });
   updateBadge();
+  reinjectContentScripts();
 });
 
 chrome.runtime.onStartup.addListener(() => {
@@ -241,7 +272,7 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === BADGE_ALARM) updateBadge();
+  if (alarm.name === BADGE_ALARM || alarm.name === NEXT_DUE_ALARM) updateBadge();
 });
 
 // Бейдж обновляется и при любом изменении словаря (например, из popup).

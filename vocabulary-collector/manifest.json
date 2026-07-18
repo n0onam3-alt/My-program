@@ -3,7 +3,8 @@
   "name": "Vocabulary Collector",
   "version": "1.0.0",
   "description": "Выделите слово на странице — оно сохранится в словарь. Повторяйте слова по интервальной системе, как в Anki.",
-  "permissions": ["storage", "contextMenus", "alarms"],
+  "minimum_chrome_version": "102",
+  "permissions": ["storage", "contextMenus", "alarms", "scripting"],
   "background": {
     "service_worker": "background.js",
     "type": "module"
@@ -12,7 +13,9 @@
     {
       "matches": ["<all_urls>"],
       "js": ["content.js"],
-      "run_at": "document_idle"
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true
     }
   ],
   "action": {

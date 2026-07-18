@@ -8,6 +8,7 @@
 
   const MAX_WORD_LENGTH = 200;
   const MAX_CONTEXT_LENGTH = 500;
+  const MAX_BLOCK_SCAN = 20000; // не разбираем предложения в гигантских блоках
 
   let host = null;
   let shadow = null;
@@ -16,9 +17,32 @@
   let toastTimer = 0;
   let pending = null; // { word, context } на момент показа кнопки
 
+  // После обновления расширения этот экземпляр скрипта остаётся на странице
+  // с мёртвым chrome.runtime. Обнаружив это, вычищаем свой UI и слушатели —
+  // свежий скрипт background внедрит заново.
+  const listeners = new AbortController();
+
+  function isAlive() {
+    try {
+      return Boolean(chrome.runtime && chrome.runtime.id);
+    } catch {
+      return false;
+    }
+  }
+
+  function selfDestruct() {
+    listeners.abort();
+    if (host) host.remove();
+    window.__vcInjected = false;
+  }
+
+  // Хосты, оставшиеся от предыдущего поколения скрипта (другой isolated world).
+  for (const stale of document.querySelectorAll("[data-vc-host]")) stale.remove();
+
   function ensureUi() {
     if (host && host.isConnected) return;
     host = document.createElement("div");
+    host.setAttribute("data-vc-host", "");
     host.style.all = "initial";
     host.style.position = "fixed";
     host.style.zIndex = "2147483647";
@@ -141,7 +165,15 @@
       const block =
         el.closest("p, li, blockquote, td, th, dd, dt, figcaption, caption, h1, h2, h3, h4, h5, h6, pre, summary") ||
         el;
-      const text = (block.textContent || "").replace(/\s+/g, " ").trim();
+      let raw = block.textContent || "";
+      // На страницах вида text/plain весь файл — один блок; нормализация и
+      // разбор предложений по мегабайтам текста подвесили бы вкладку.
+      if (raw.length > MAX_BLOCK_SCAN) {
+        const rawSel = sel.toString();
+        const at = rawSel ? raw.indexOf(rawSel) : -1;
+        raw = at === -1 ? raw.slice(0, 2000) : raw.slice(Math.max(0, at - 300), at + rawSel.length + 300);
+      }
+      const text = raw.replace(/\s+/g, " ").trim();
       if (!text) return "";
       const idx = text.indexOf(word);
       if (idx === -1) {
@@ -232,6 +264,11 @@
     const data = pending || captureSelection();
     hideBubble();
     if (!data) return;
+    if (!isAlive()) {
+      showToast("Расширение обновилось — перезагрузите страницу");
+      selfDestruct();
+      return;
+    }
     const response = await sendMessage({
       type: "vc-add",
       payload: {
@@ -256,44 +293,72 @@
   function notify(status, word) {
     if (status === "duplicate") {
       showToast(`«${word}» уже в словаре`);
+    } else if (status === "empty") {
+      showToast("Сначала выделите слово или фразу");
     } else {
       showToast(`Сохранено: «${word}»`);
     }
   }
 
-  document.addEventListener("mouseup", (e) => {
-    if (host && e.composedPath().includes(host)) return;
-    // Даём выделению устояться после mouseup.
-    setTimeout(maybeShowBubble, 10);
-  });
+  const opts = { signal: listeners.signal };
 
-  document.addEventListener("mousedown", (e) => {
-    if (host && e.composedPath().includes(host)) return;
-    hideBubble();
-  });
+  document.addEventListener(
+    "mouseup",
+    (e) => {
+      if (!isAlive()) {
+        selfDestruct();
+        return;
+      }
+      if (host && e.composedPath().includes(host)) return;
+      // Даём выделению устояться после mouseup.
+      setTimeout(maybeShowBubble, 10);
+    },
+    opts
+  );
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") hideBubble();
-  });
+  document.addEventListener(
+    "mousedown",
+    (e) => {
+      if (host && e.composedPath().includes(host)) return;
+      hideBubble();
+    },
+    opts
+  );
+
+  document.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.key === "Escape") hideBubble();
+    },
+    opts
+  );
 
   document.addEventListener(
     "scroll",
     () => {
       hideBubble();
     },
-    { capture: true, passive: true }
+    { capture: true, passive: true, signal: listeners.signal }
   );
 
-  document.addEventListener("selectionchange", () => {
-    if (bubble && bubble.style.display !== "none") {
-      const sel = window.getSelection();
-      if (!sel || selectedText(sel).length === 0) hideBubble();
-    }
-  });
+  document.addEventListener(
+    "selectionchange",
+    () => {
+      if (bubble && bubble.style.display !== "none") {
+        const sel = window.getSelection();
+        if (!sel || selectedText(sel).length === 0) hideBubble();
+      }
+    },
+    opts
+  );
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message?.type === "vc-get-selection") {
-      sendResponse(captureSelection() || { word: "", context: "", url: location.href, title: document.title });
+      // При all_frames сообщение получают все фреймы: отвечает только тот,
+      // где есть выделение, иначе пустой ответ фрейма-соседа перебил бы нужный.
+      const captured = captureSelection();
+      if (!captured) return false;
+      sendResponse(captured);
       return false;
     }
     if (message?.type === "vc-notify") {

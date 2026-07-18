@@ -7,8 +7,16 @@ export const STORAGE_KEY = "vc_words";
 export const MAX_WORD_LENGTH = 200;
 export const MAX_CONTEXT_LENGTH = 500;
 
+// Невидимые символы (мягкий перенос, zero-width) ломают сравнение на
+// дубликаты и подсветку в контексте — вычищаем их при нормализации.
+const INVISIBLES = /[\u00AD\u200B-\u200D\u2060\uFEFF]/g;
+
+export function stripInvisibles(raw) {
+  return String(raw || "").normalize("NFC").replace(INVISIBLES, "");
+}
+
 export function normalizeWord(raw) {
-  return String(raw || "").replace(/\s+/g, " ").trim();
+  return stripInvisibles(raw).replace(/\s+/g, " ").trim();
 }
 
 export function wordKey(word) {
@@ -25,9 +33,9 @@ export function makeEntry({ word, translation = "", context = "", url = "", titl
     id: crypto.randomUUID(),
     word: normalizeWord(word).slice(0, MAX_WORD_LENGTH),
     translation: String(translation || "").trim().slice(0, MAX_WORD_LENGTH),
-    context: String(context || "").replace(/\s+/g, " ").trim().slice(0, MAX_CONTEXT_LENGTH),
+    context: stripInvisibles(context).replace(/\s+/g, " ").trim().slice(0, MAX_CONTEXT_LENGTH),
     url: String(url || "").slice(0, 2000),
-    title: String(title || "").trim().slice(0, 300),
+    title: stripInvisibles(title).replace(/\s+/g, " ").trim().slice(0, 300),
     addedAt: now,
     srs: newSrs(now),
   };

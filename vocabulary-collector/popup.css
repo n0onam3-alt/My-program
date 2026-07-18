@@ -75,6 +75,16 @@ body {
 
 main { min-height: 240px; }
 
+.error-banner {
+  margin: 8px 14px 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: rgba(214, 69, 69, 0.12);
+  border: 1px solid var(--again);
+  color: var(--again);
+  font-size: 12px;
+}
+
 .pane { display: none; padding: 14px; }
 .pane.active { display: block; }
 

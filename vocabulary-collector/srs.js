@@ -63,7 +63,14 @@ export function gradeSrs(srs, rating, now = Date.now(), rand = Math.random) {
     throw new Error(`Unknown rating: ${rating}`);
   }
   const s = { ...srs };
-  s.reps += 1;
+  // Защита от повреждённых данных (например, кривого импорта): NaN/Infinity
+  // здесь превращаются в вечное due = NaN, поэтому чиним до расчётов.
+  if (!Number.isFinite(s.ease)) s.ease = START_EASE;
+  s.ease = Math.min(5, Math.max(MIN_EASE, s.ease));
+  if (!Number.isFinite(s.interval) || s.interval < 0) s.interval = 0;
+  s.interval = Math.min(MAX_INTERVAL, s.interval);
+  s.reps = (Number.isInteger(s.reps) && s.reps >= 0 ? s.reps : 0) + 1;
+  if (!Number.isInteger(s.lapses) || s.lapses < 0) s.lapses = 0;
 
   if (s.state === "new") {
     s.state = "learning";
@@ -72,7 +79,7 @@ export function gradeSrs(srs, rating, now = Date.now(), rand = Math.random) {
 
   if (s.state === "learning" || s.state === "relearning") {
     const steps = s.state === "learning" ? LEARNING_STEPS : RELEARNING_STEPS;
-    const stepIndex = Math.min(s.stepIndex, steps.length - 1);
+    const stepIndex = Math.min(Math.max(Number.isInteger(s.stepIndex) ? s.stepIndex : 0, 0), steps.length - 1);
 
     if (rating === "again") {
       s.stepIndex = 0;

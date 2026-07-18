@@ -33,6 +33,8 @@ const els = {
 let words = [];
 let current = null; // карточка на экране
 let answerShown = false;
+let grading = false; // защита от двойного клика/автоповтора клавиши
+let reviewTimer = 0; // перерисовка, когда дозреет следующая карточка
 
 function send(type, payload) {
   return new Promise((resolve) => {
@@ -63,6 +65,15 @@ function renderStats() {
   els.stats.append("К повторению: ", b, ` · Всего: ${words.length}`);
 }
 
+let errorTimer = 0;
+function showError(text) {
+  const banner = $("error-banner");
+  banner.textContent = text;
+  banner.classList.remove("hidden");
+  clearTimeout(errorTimer);
+  errorTimer = setTimeout(() => banner.classList.add("hidden"), 4000);
+}
+
 // ---- Повторение ----
 
 function renderReview() {
@@ -73,6 +84,7 @@ function renderReview() {
   els.card.classList.add("hidden");
   els.reviewEmpty.classList.add("hidden");
   els.reviewNone.classList.add("hidden");
+  clearTimeout(reviewTimer);
 
   if (words.length === 0) {
     els.reviewNone.classList.remove("hidden");
@@ -85,6 +97,14 @@ function renderReview() {
     els.reviewNextDue.textContent =
       nextDue === Infinity ? "" : `Следующая карточка через ${formatInterval(Math.max(0, nextDue - now))}`;
     current = null;
+    // Шаги обучения — минутные: перерисуемся, когда карточка снова дозреет,
+    // чтобы открытый popup не показывал устаревшее «на сегодня всё».
+    if (Number.isFinite(nextDue)) {
+      reviewTimer = setTimeout(() => {
+        renderReview();
+        renderList();
+      }, Math.min(Math.max(nextDue - now, 1000), 2147000000));
+    }
     return;
   }
 
@@ -110,6 +130,12 @@ function renderContextHighlighted(context, word) {
   els.cardContext.classList.remove("hidden");
   const lower = context.toLowerCase();
   const needle = word.toLowerCase();
+  // Для некоторых символов toLowerCase меняет длину строки (İ → i̇) —
+  // тогда индексы разъедутся, показываем контекст без подсветки.
+  if (lower.length !== context.length || needle.length !== word.length) {
+    els.cardContext.append(context);
+    return;
+  }
   let pos = 0;
   if (needle) {
     let idx = lower.indexOf(needle, pos);
@@ -130,7 +156,7 @@ function safeHttpUrl(url) {
 }
 
 function showAnswer() {
-  if (!current || answerShown) return;
+  if (!current || answerShown || grading) return;
   answerShown = true;
 
   els.cardTranslation.value = current.translation || "";
@@ -173,14 +199,25 @@ async function saveTranslationDraft() {
     current.translation = response.entry.translation;
     const local = words.find((w) => w.id === current.id);
     if (local) local.translation = response.entry.translation;
+  } else {
+    showError("Не удалось сохранить перевод");
   }
 }
 
 async function grade(rating) {
-  if (!current || !answerShown) return;
-  await saveTranslationDraft();
-  await send("vc-grade", { id: current.id, rating });
-  await reload();
+  if (!current || !answerShown || grading) return;
+  // Сбрасываем синхронно: повторный клик или автоповтор клавиши до
+  // перерисовки не должен оценить ту же карточку второй раз.
+  grading = true;
+  answerShown = false;
+  try {
+    await saveTranslationDraft();
+    const response = await send("vc-grade", { id: current.id, rating });
+    if (!response.ok) showError("Не удалось сохранить оценку");
+    await reload();
+  } finally {
+    grading = false;
+  }
   renderReview();
   renderList();
 }
@@ -240,7 +277,8 @@ function renderList() {
         }, 2500);
         return;
       }
-      await send("vc-delete", { id: entry.id });
+      const response = await send("vc-delete", { id: entry.id });
+      if (!response.ok) showError("Не удалось удалить слово");
       await reload();
       renderList();
       renderReview();
@@ -261,6 +299,8 @@ function renderList() {
       if (response.ok) {
         entry.translation = response.entry.translation;
         translationInput.value = response.entry.translation;
+      } else {
+        showError("Не удалось сохранить перевод");
       }
     });
 
@@ -303,8 +343,17 @@ function exportJson() {
 }
 
 // TSV для импорта в Anki: колонка 1 — слово, колонка 2 — перевод и контекст.
+// Anki трактует поля как HTML, поэтому текст со страницы экранируем —
+// «сырые» <, & и кавычки иначе ломают карточки при импорте.
 function exportTsv() {
-  const clean = (s) => String(s || "").replace(/[\t\r\n]+/g, " ").trim();
+  const clean = (s) =>
+    String(s || "")
+      .replace(/[\t\r\n]+/g, " ")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .trim();
   const lines = words.map((w) => {
     const back = [clean(w.translation), clean(w.context)].filter(Boolean).join("<br>");
     return `${clean(w.word)}\t${back}`;
@@ -333,7 +382,13 @@ async function importJson(file) {
 function switchTab(name) {
   els.tabs.forEach((tab) => tab.classList.toggle("active", tab.dataset.tab === name));
   Object.entries(els.panes).forEach(([key, pane]) => pane.classList.toggle("active", key === name));
-  if (name === "list") els.search.focus();
+  // Пересчитываем сроки при возврате на вкладку; открытую карточку не трогаем.
+  if (name === "list") {
+    renderList();
+    els.search.focus();
+  } else if (!answerShown) {
+    renderReview();
+  }
 }
 
 els.tabs.forEach((tab) => tab.addEventListener("click", () => switchTab(tab.dataset.tab)));
@@ -347,7 +402,10 @@ els.gradeButtons.querySelectorAll(".grade").forEach((btn) => {
 
 document.addEventListener("keydown", (e) => {
   const activePane = els.panes.review.classList.contains("active");
-  if (!activePane || !current) return;
+  if (!activePane || !current || e.repeat) return;
+  // Не перехватываем Enter/Space у кнопок и полей ввода (вкладки, поиск и т.п.).
+  const t = e.target;
+  if (t instanceof Element && t !== els.cardTranslation && t.closest("button, input, a, select, textarea")) return;
   if (e.target === els.cardTranslation && e.key !== "Enter") return;
   if (e.key === " " || e.key === "Enter") {
     if (!answerShown) {
@@ -376,7 +434,18 @@ els.importFile.addEventListener("change", () => {
   els.importFile.value = "";
 });
 
+// Живое обновление: слово, сохранённое со страницы при открытом popup,
+// появляется сразу; открытую карточку при этом не сбрасываем.
+chrome.storage.onChanged.addListener(async (changes, area) => {
+  if (area !== "local" || !changes.vc_words || grading) return;
+  await reload();
+  renderList();
+  if (!answerShown) renderReview();
+  else renderStats();
+});
+
 (async function init() {
+  send("vc-refresh-badge"); // бейдж мог устареть с закрытым popup
   await reload();
   renderReview();
   renderList();
