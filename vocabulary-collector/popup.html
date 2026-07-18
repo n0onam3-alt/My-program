@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <title>Vocabulary Collector</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="app-title">📚 Vocabulary Collector</div>
+    <div class="stats" id="stats"></div>
+  </header>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="review" id="tab-review">Повторение</button>
+    <button class="tab" data-tab="list" id="tab-list">Словарь</button>
+  </nav>
+
+  <div id="error-banner" class="error-banner hidden"></div>
+
+  <main>
+    <!-- Вкладка повторения -->
+    <section class="pane active" id="pane-review">
+      <div id="review-empty" class="empty hidden">
+        <div class="empty-emoji">🎉</div>
+        <div class="empty-title">На сегодня всё!</div>
+        <div class="empty-sub" id="review-next-due"></div>
+      </div>
+      <div id="review-none" class="empty hidden">
+        <div class="empty-emoji">✨</div>
+        <div class="empty-title">Словарь пуст</div>
+        <div class="empty-sub">Выделите слово на любой странице и нажмите «В&nbsp;словарь»</div>
+      </div>
+      <div id="review-card" class="card hidden">
+        <div class="card-meta">
+          <span id="card-state" class="pill"></span>
+          <span id="card-left" class="muted"></span>
+        </div>
+        <div class="card-word" id="card-word"></div>
+        <div id="card-back" class="hidden">
+          <div class="answer-row">
+            <input id="card-translation" type="text" placeholder="Добавить перевод…" autocomplete="off" />
+          </div>
+          <blockquote class="card-context" id="card-context"></blockquote>
+          <a class="card-source" id="card-source" target="_blank" rel="noreferrer noopener"></a>
+        </div>
+        <div class="card-actions">
+          <button id="btn-show" class="btn primary wide">Показать ответ</button>
+          <div id="grade-buttons" class="grades hidden">
+            <button class="btn grade again" data-rating="again">Снова<small id="iv-again"></small></button>
+            <button class="btn grade hard" data-rating="hard">Трудно<small id="iv-hard"></small></button>
+            <button class="btn grade good" data-rating="good">Хорошо<small id="iv-good"></small></button>
+            <button class="btn grade easy" data-rating="easy">Легко<small id="iv-easy"></small></button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Вкладка словаря -->
+    <section class="pane" id="pane-list">
+      <div class="list-toolbar">
+        <input id="search" type="search" placeholder="Поиск…" autocomplete="off" />
+      </div>
+      <ul id="word-list" class="word-list"></ul>
+      <div id="list-empty" class="empty hidden">
+        <div class="empty-emoji">🕊️</div>
+        <div class="empty-sub">Ничего не найдено</div>
+      </div>
+      <footer class="list-footer">
+        <button id="btn-export-json" class="link-btn" title="Резервная копия словаря">Экспорт JSON</button>
+        <button id="btn-export-tsv" class="link-btn" title="Файл для импорта в Anki">Экспорт для Anki</button>
+        <button id="btn-import" class="link-btn">Импорт JSON</button>
+        <input id="import-file" type="file" accept="application/json,.json" class="hidden" />
+      </footer>
+    </section>
+  </main>
+
+  <script type="module" src="popup.js"></script>
+</body>
+</html>
